@@ -115,6 +115,7 @@ def uses_adaptive_thinking(model_id: str | None = None) -> bool:
         or "claude-5-sonnet" in mid
         or "claude-opus-5" in mid
         or "claude-5-opus" in mid
+        or "ergo" in mid
     )
 
 
@@ -137,6 +138,8 @@ def get_max_output_tokens(model_id: str = "") -> int:
     """Return the max output tokens based on the model ID."""
     mid = (model_id or "").lower()
     if is_fable_model(model_id):
+        return CLAUDE_5_MAX_OUTPUT_TOKENS
+    if "ergo" in mid:
         return CLAUDE_5_MAX_OUTPUT_TOKENS
     if "claude-sonnet-5" in mid or "claude-5-sonnet" in mid:
         return CLAUDE_5_MAX_OUTPUT_TOKENS
@@ -228,14 +231,14 @@ def _guardrail_config() -> dict | None:
 
 
 def uses_converse_guardrail() -> bool:
-    return bool(_guardrail_config() and model_type in ("claude", "nova"))
+    return bool(_guardrail_config() and model_type in ("claude", "nova", "ergo"))
 
 
 def get_bedrock_model_guardrail_kwargs(model_type_value: str | None = None) -> dict:
     """Return BedrockModel guardrail kwargs for Strands SDK."""
     model_type_value = model_type_value or model_type
     guardrail_cfg = _guardrail_config()
-    if not guardrail_cfg or model_type_value not in ("claude", "nova"):
+    if not guardrail_cfg or model_type_value not in ("claude", "nova", "ergo"):
         return {}
     return {
         "guardrail_id": guardrail_cfg["guardrailIdentifier"],
@@ -316,8 +319,41 @@ def isKorean(text):
         return False
 
 
+def _build_ergo_chat(profile: dict, max_output_tokens: int, guardrail_cfg=None):
+    """Amazon Ergo via Bedrock Converse (US/Global cross-Region profiles).
+
+    Ergo is a reasoning model; Converse ``outputConfig.effort`` controls depth
+    (low|medium|high|xhigh|max). Thinking cannot be disabled.
+    """
+    profile_region = profile["bedrock_region"]
+    profile_model_id = profile["model_id"]
+    boto3_bedrock = boto3.client(
+        service_name="bedrock-runtime",
+        region_name=profile_region,
+        config=Config(
+            retries={"max_attempts": 30},
+            read_timeout=300,
+        ),
+    )
+    converse_kwargs = {
+        "model_id": profile_model_id,
+        "client": boto3_bedrock,
+        "max_tokens": max_output_tokens,
+        "region_name": profile_region,
+        "provider": "amazon",
+        "output_config": {"effort": "high"},
+    }
+    if guardrail_cfg:
+        converse_kwargs["guardrail_config"] = guardrail_cfg
+    converse_chat = ChatBedrockConverse(**converse_kwargs)
+    converse_chat.streaming = False
+    return converse_chat
+
+
 def get_chat(extended_thinking):
     if model_type == "claude":
+        maxOutputTokens = get_max_output_tokens(model_id)
+    elif model_type == "ergo":
         maxOutputTokens = get_max_output_tokens(model_id)
     else:
         maxOutputTokens = 5120
@@ -326,6 +362,14 @@ def get_chat(extended_thinking):
         f"LLM: bedrock_region: {bedrock_region}, modelId: {model_id}, model_type: {model_type}"
     )
 
+    profile = {
+        "bedrock_region": bedrock_region,
+        "model_id": model_id,
+        "model_type": model_type,
+    }
+    if model_type == "ergo":
+        return _build_ergo_chat(profile, maxOutputTokens, _guardrail_config())
+
     if "fable" in model_id.lower():
         bedrock_data_retention.ensure_fable_data_retention(
             model_id,
@@ -333,7 +377,7 @@ def get_chat(extended_thinking):
         )
 
     guardrail_cfg = _guardrail_config()
-    if guardrail_cfg and model_type in ("claude", "nova"):
+    if guardrail_cfg and model_type in ("claude", "nova", "ergo"):
         if aws_access_key and aws_secret_key:
             boto3_bedrock = boto3.client(
                 service_name="bedrock-runtime",

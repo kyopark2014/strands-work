@@ -83,6 +83,26 @@ def _build_openai_chat(profile: dict, max_output_tokens: int):
     converse_chat.streaming = False
     return converse_chat
 
+def _build_ergo_chat(profile: dict, max_output_tokens: int):
+    """Amazon Ergo via Bedrock Converse with outputConfig.effort."""
+    bedrock_region = profile["bedrock_region"]
+    model_id = profile["model_id"]
+    boto3_bedrock = boto3.client(
+        service_name="bedrock-runtime",
+        region_name=bedrock_region,
+        config=Config(retries={"max_attempts": 30}),
+    )
+    converse_chat = ChatBedrockConverse(
+        model_id=model_id,
+        client=boto3_bedrock,
+        max_tokens=max_output_tokens,
+        region_name=bedrock_region,
+        provider="amazon",
+        output_config={"effort": "high"},
+    )
+    converse_chat.streaming = False
+    return converse_chat
+
 def get_chat(extended_thinking=None):
     # Set default value if not provided or invalid
     if extended_thinking is None or extended_thinking not in ['Enable', 'Disable']:
@@ -94,10 +114,16 @@ def get_chat(extended_thinking=None):
     model_id = profile['model_id']
     model_type = profile['model_type']
     max_output_tokens = 4096 # 4k
+    mid = (model_id or "").lower()
+    if "ergo" in mid:
+        max_output_tokens = 128000
     logger.info(f"LLM: bedrock_region: {bedrock_region}, modelId: {model_id}, model_type: {model_type}")
 
     if profile["model_type"] == "openai":
         return _build_openai_chat(profile, max_output_tokens)
+
+    if profile["model_type"] == "ergo":
+        return _build_ergo_chat(profile, max_output_tokens)
 
     if profile['model_type'] == 'nova':
         STOP_SEQUENCE = '"\n\n<thinking>", "\n<thinking>", " <thinking>"'

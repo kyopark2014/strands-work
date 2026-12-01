@@ -520,6 +520,26 @@ openai_oss_20b_models = [
     }
 ]
 
+# Amazon Ergo 1.0 via US Geo CRIS (amazon.ergo-1.0 / us.amazon.ergo-1.0 / global.amazon.ergo-1.0)
+# https://www.aboutamazon.com/amazon-ergo
+amazon_ergo_models = [
+    {
+        "bedrock_region": "us-west-2", # Oregon
+        "model_type": "ergo",
+        "model_id": "us.amazon.ergo-1.0",
+    },
+    {
+        "bedrock_region": "us-east-1", # N.Virginia
+        "model_type": "ergo",
+        "model_id": "us.amazon.ergo-1.0",
+    },
+    {
+        "bedrock_region": "us-east-2", # Ohio
+        "model_type": "ergo",
+        "model_id": "us.amazon.ergo-1.0",
+    },
+]
+
 def get_model_info(model_name):
     models = []
 
@@ -585,6 +605,8 @@ def get_model_info(model_name):
         models = openai_oss_120b_models
     elif model_name == "OpenAI OSS 20B":
         models = openai_oss_20b_models
+    elif model_name == "Amazon Ergo":
+        models = amazon_ergo_models
 
     return models
 
