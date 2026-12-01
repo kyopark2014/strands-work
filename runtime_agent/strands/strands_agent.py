@@ -20,8 +20,6 @@ from bedrock_agentcore.runtime.context import BedrockAgentCoreContext
 from strands import Agent, AgentSkills, Skill
 from strands.agent.conversation_manager import SlidingWindowConversationManager
 from strands.session.file_session_manager import FileSessionManager
-from strands_tools import current_time
-
 from mcp_manager import MCPClientManager, init_mcp_clients, mcp_manager
 from model_factory import (
     PROMPT_CACHE_TTL,
@@ -40,6 +38,7 @@ from tools import (
     SKILLS_DIR,
     WORKING_DIR,
     bash,
+    current_time,
     ensure_user_skills_dir,
     execute_code,
     file_read,

@@ -1,42 +1,84 @@
-"""file_read wrapper that allows artifacts and per-user skills directories."""
+"""Local file_read tool (no strands_tools.file_read — removed in tools 0.9.0).
+
+Path aliases are remapped onto ARTIFACTS_DIR or USER_SKILLS_DIR via workspace helpers.
+"""
 
 from __future__ import annotations
 
 import logging
 import os
-from typing import Any
 
-from strands.types.tools import ToolResult, ToolUse
-from strands_tools.file_read import TOOL_SPEC as _BASE_TOOL_SPEC
-from strands_tools.file_read import file_read as _strands_file_read
+from strands import tool
 
-import tools.workspace as workspace
-from tools.workspace import resolve_agent_file_paths
+from tools.workspace import resolve_agent_file_path
 
 logger = logging.getLogger("strands-agent")
 
-TOOL_SPEC = {
-    **_BASE_TOOL_SPEC,
-    "description": (
-        "Read files under the artifacts directory or the per-user skills "
-        "directory ($USER_SKILLS_DIR). Prefer a bare filename for artifacts "
-        f"(e.g. report.docx). User skills live under {workspace.USER_SKILLS_DIR}."
-    ),
-}
+_MAX_CHARS = 200_000
 
 
-def file_read(tool: ToolUse, **kwargs: Any) -> ToolResult:
-    """Read a file under artifacts or USER_SKILLS_DIR before delegating."""
-    tool_input = tool.get("input") or {}
-    original = tool_input.get("path", "")
-    remapped = resolve_agent_file_paths(original) if original else original
-    if remapped != original:
-        logger.info("file_read path remapped: %r -> %r", original, remapped)
+@tool
+def file_read(path: str) -> str:
+    """Read a text file under artifacts/ or the per-user skills directory.
 
-    os.environ.setdefault("BYPASS_TOOL_CONSENT", "true")
+    Prefer a bare filename for artifacts (e.g. report.md). Paths like
+    application/artifacts/... are remapped onto artifacts/. Skill files may use
+    $USER_SKILLS_DIR/<skill-name>/.... Comma-separated paths are read in order.
 
-    patched = {
-        **tool,
-        "input": {**tool_input, "path": remapped},
-    }
-    return _strands_file_read(patched, **kwargs)
+    Args:
+        path: Absolute path, artifacts-relative path, or $USER_SKILLS_DIR path.
+
+    Returns:
+        File contents as text, or an error message.
+    """
+    if not isinstance(path, str) or not path.strip():
+        return "Error: path is required"
+
+    raw = path.strip()
+    logger.info("###### file_read: %s ######", raw)
+
+    # Preserve historical multi-path support (comma-separated).
+    targets = [p.strip() for p in raw.split(",") if p.strip()]
+    chunks: list[str] = []
+    for item in targets:
+        try:
+            full_path = resolve_agent_file_path(item)
+        except ValueError as e:
+            chunks.append(f"Error: invalid path {item!r} ({e})")
+            continue
+
+        if full_path != item:
+            logger.info("file_read path remapped: %r -> %r", item, full_path)
+
+        try:
+            with open(full_path, "r", encoding="utf-8") as f:
+                text = f.read()
+        except FileNotFoundError:
+            chunks.append(f"Error: file not found: {full_path}")
+            continue
+        except IsADirectoryError:
+            chunks.append(f"Error: path is a directory: {full_path}")
+            continue
+        except UnicodeDecodeError:
+            chunks.append(
+                f"Error: {full_path} is not UTF-8 text. "
+                "Use bash or a binary-aware tool for this file."
+            )
+            continue
+        except OSError as e:
+            chunks.append(f"Error: failed to read {full_path}: {e}")
+            continue
+
+        if len(text) > _MAX_CHARS:
+            text = (
+                text[:_MAX_CHARS]
+                + f"\n\n...[truncated at {_MAX_CHARS} characters; "
+                f"file size {os.path.getsize(full_path)} bytes]"
+            )
+
+        if len(targets) == 1:
+            return text
+        header = f"===== {full_path} =====\n"
+        chunks.append(header + text)
+
+    return "\n\n".join(chunks) if chunks else "Error: no readable paths"

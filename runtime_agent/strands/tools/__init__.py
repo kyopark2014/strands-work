@@ -2,8 +2,9 @@
 
 from tools.execute_code import execute_code
 from tools.bash import bash
-import tools.file_read as file_read
-import tools.file_write as file_write
+from tools.current_time import current_time
+from tools.file_read import file_read
+from tools.file_write import file_write
 from tools.s3_upload import upload_file_to_s3, resolve_workspace_path, s3_uri_to_console_url
 from tools.memory_tools import memory_search, memory_get
 from tools.workspace import (
@@ -28,6 +29,7 @@ from tools.workspace import (
 __all__ = [
     "execute_code",
     "bash",
+    "current_time",
     "file_read",
     "file_write",
     "upload_file_to_s3",

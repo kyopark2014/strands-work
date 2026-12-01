@@ -142,7 +142,7 @@ def get_max_output_tokens(model_id: str = "") -> int:
         return CLAUDE_5_MAX_OUTPUT_TOKENS
     if "claude-opus-5" in mid or "claude-5-opus" in mid:
         return CLAUDE_5_MAX_OUTPUT_TOKENS
-    if "claude-opus-4-6" in mid:
+    if "claude-opus-4-6" in mid or "claude-opus-4-7" in mid:
         return CLAUDE_5_MAX_OUTPUT_TOKENS
     if "claude-opus-4-5" in mid:
         return CLAUDE_OPUS_4_5_MAX_OUTPUT_TOKENS
