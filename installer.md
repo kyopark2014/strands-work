@@ -59,7 +59,7 @@ git_name = "strands-runtime"       # Git 저장소 이름 (레거시 EC2 SSM 배
 
 # AgentCore Web Search Gateway
 AGENTCORE_GATEWAY_REGION = "us-west-2"
-AGENTCORE_WEBSEARCH_GATEWAY_NAME = "gateway-websearch"
+AGENTCORE_WEBSEARCH_GATEWAY_NAME = "managed-agent"
 AGENTCORE_WEBSEARCH_TARGET_NAME = "websearch"
 
 # SSE / ALB 타임아웃 (장시간 tool run 대비)
@@ -120,7 +120,7 @@ ALB_ORIGIN_HEADER_SECRET_NAME = f"{project_name}/cloudfront-alb-origin-header"
 | `role-knowledge-base-for-{project_name}-{region}` | Bedrock Knowledge Base용 역할 (프로젝트 S3 Get/List, AOSS collection, Bedrock Invoke) |
 | `role-ecs-task-for-{project_name}-{region}` | ECS 태스크용 역할 (Bedrock Invoke/Mantle/KB ingest, AgentCore invoke, 프로젝트 S3, S3 Files mount) |
 | `role-ecs-execution-for-{project_name}-{region}` | ECS 태스크 실행 역할 (ECR pull, CloudWatch Logs) |
-| `role-agentcore-gateway-websearch-for-{project_name}` | AgentCore Web Search Gateway 서비스 역할 |
+| `role-agentcore-managed-agent-for-{project_name}` | AgentCore Web Search Gateway 서비스 역할 |
 | `role-s3files-sync-for-{project_name}` | S3 Files ↔ S3 bucket 동기화 역할 (`elasticfilesystem.amazonaws.com` trust) |
 
 > AgentCore Runtime 실행 역할(`AmazonBedrockAgentCoreRuntimeRoleFor{project_name}`)은 `runtime_agent/strands/installer.py`에서 생성하며, S3 Files 사용 시 `s3files:ClientMount` 등 권한이 조건부로 추가됩니다. ECS Task Role에는 `ensure_ecs_task_s3files_policy()`로 mount 권한이 추가됩니다.
@@ -167,9 +167,9 @@ Bedrock 서비스가 역할을 assume할 수 있도록 AWS 권장 형식을 사�
 
 ### 5. AgentCore Web Search Gateway
 - **리전**: `us-west-2` (`AGENTCORE_GATEWAY_REGION`)
-- **게이트웨이 이름**: `gateway-websearch`
+- **게이트웨이 이름**: `managed-agent`
 - **타겟 이름**: `websearch`
-- **역할**: `role-agentcore-gateway-websearch-for-{project_name}`
+- **역할**: `role-agentcore-managed-agent-for-{project_name}`
 - MCP `websearch` 도구에서 사용하는 AgentCore Gateway URL이 `application/config.json`에 기록됩니다.
 
 ### 6. VPC 네트워킹
@@ -488,7 +488,7 @@ Summary:
   S3 Vector Index ARN: arn:aws:s3vectors:...
   Knowledge Base ID: XXXXXXXXXX
   Knowledge Base Role: arn:aws:iam::...
-  AgentCore Web Search Gateway: gateway-websearch (...)
+  AgentCore Web Search Gateway: managed-agent (...)
   AgentCore Web Search Gateway URL: https://...
   S3 Files Access Point: arn:aws:s3files:...
   Agent Runtime Subnets: subnet-aaa, subnet-bbb
