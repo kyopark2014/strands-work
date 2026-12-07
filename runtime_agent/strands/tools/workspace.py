@@ -21,15 +21,17 @@ SESSION_STORAGE_DIR = os.environ.get(
 
 
 def sanitize_user_path_segment(user_id: str | None) -> str | None:
-    """Return a safe single path segment for per-user workspace folders, or None."""
+    """Return a safe single path segment for per-user workspace folders, or None.
+
+    Email logins use the local-part only in storage paths (``user@domain`` → ``user``).
+    """
     if not user_id:
         return None
+    segment = str(user_id).strip()
+    if "@" in segment:
+        segment = segment.split("@", 1)[0].strip()
     segment = (
-        str(user_id)
-        .strip()
-        .replace("/", "_")
-        .replace("\\", "_")
-        .replace("..", "_")
+        segment.replace("/", "_").replace("\", "_").replace("..", "_")
     )
     return segment or None
 

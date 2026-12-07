@@ -1494,8 +1494,20 @@ def get_contents_type(file_name: str) -> str:
 
 
 def _sanitize_s3_user_segment(user_id: str | None) -> str | None:
-    """Return a safe single path segment for per-user S3 folders, or None."""
-    return sanitize_user_path_segment(user_id)
+    """Return a safe single path segment for per-user S3 folders, or None.
+
+    Email logins use the local-part only (``user@domain`` → ``user``).
+    """
+    if not user_id:
+        return None
+    segment = str(user_id).strip()
+    if "@" in segment:
+        segment = segment.split("@", 1)[0].strip()
+    segment = (
+        segment.replace("/", "_").replace("\", "_").replace("..", "_")
+    )
+    return segment or None
+
 
 
 def upload_to_s3(
