@@ -236,9 +236,9 @@ def _resource_text_and_meta(contents: Any) -> tuple[str | None, dict[str, Any]]:
         meta = getattr(item, "meta", None)
         if meta is None and isinstance(item, dict):
             meta = item.get("meta")
-        mime = getattr(item, "mimeType", None) or getattr(item, "mime_type", None)
+        mime = getattr(item, "mime_type", None) or getattr(item, "mimeType", None)
         if mime is None and isinstance(item, dict):
-            mime = item.get("mimeType") or item.get("mime_type")
+            mime = item.get("mime_type") or item.get("mimeType")
         csp = None
         if isinstance(meta, dict):
             ui = meta.get("ui")
