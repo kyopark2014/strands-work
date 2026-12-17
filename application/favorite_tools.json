@@ -6,7 +6,8 @@
     "memory"
   ],
   "SKILL": [
-    "skill-creator",
-    "korea-weather"
+    "diagram-style",
+    "korea-weather",
+    "skill-creator"
   ]
 }

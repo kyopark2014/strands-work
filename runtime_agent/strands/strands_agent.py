@@ -59,6 +59,14 @@ logging.basicConfig(
         logging.StreamHandler(sys.stderr)
     ]
 )
+DIAGRAM_STYLE_GUIDANCE = (
+    "## Diagram style\n"
+    "구조·계층·흐름·파이프라인·시퀀스를 그릴 때는 diagram-style을 사용하세요. "
+    'get_skill_instructions(plugin_name="base", skill_name="diagram-style")로 로드하세요. '
+    "ASCII 박스 대신 ```mermaid 를 씁니다. "
+    "AWS 아이콘 구성도는 architecture-drawer, 발표는 myslide.\n"
+)
+
 logger = logging.getLogger("strands-agent")
 
 strands_tools = []
@@ -409,20 +417,26 @@ def get_runtime_session_id() -> str:
     return runtime_session_id
 
 
-def append_tool_guidance_to_prompt(system_prompt: str, mcp_servers: list) -> str:
+def append_tool_guidance_to_prompt(
+    system_prompt: str,
+    mcp_servers: list,
+    skill_list: list | None = None,
+) -> str:
     """Append tool-specific usage guidance to the system prompt based on selected MCP servers.
 
     Add new guidance rules here as MCP servers are introduced.
     """
-    if not mcp_servers:
+    extras: list[str] = []
+    selected_skills = {str(name).lower() for name in (skill_list or []) if name}
+    if "diagram-style" in selected_skills:
+        extras.append(DIAGRAM_STYLE_GUIDANCE)
+
+    if not mcp_servers and not extras:
         return system_prompt
 
-    selected = {name.lower() for name in mcp_servers}
-    extras: list[str] = []
+    selected = {name.lower() for name in (mcp_servers or [])}
 
     parallel_tools: list[str] = []
-    if "wiki" in selected:
-        parallel_tools.append("recall_wiki")
     if "tavily" in selected:
         parallel_tools.append("tavily_web_search")
     if "websearch" in selected:
@@ -477,7 +491,9 @@ def create_agent(strands_tools: list[str], mcp_servers: list[str], skill_list: l
         storage_dir="/mnt/workspace",
     )
 
-    system_prompt = append_tool_guidance_to_prompt(BASE_SYSTEM_PROMPT, mcp_servers)
+    system_prompt = append_tool_guidance_to_prompt(
+        BASE_SYSTEM_PROMPT, mcp_servers, skill_list=skill_list
+    )
 
     agent = Agent(
         model=model,

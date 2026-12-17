@@ -29,6 +29,13 @@ _MARKDOWN_EXTENSIONS = {".md", ".markdown"}
 _JSON_EXTENSIONS = {".json"}
 _CSV_EXTENSIONS = {".csv"}
 _VIEWER_EXTENSIONS = _MARKDOWN_EXTENSIONS | _JSON_EXTENSIONS | _CSV_EXTENSIONS
+_IMAGE_MEDIA_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+}
 _TEXT_VIEWER_MAX_BYTES = 8 * 1024 * 1024
 
 
@@ -244,3 +251,22 @@ def download_artifact(file_path: str, request: Request):
         media_type=_media_type_for_ext(ext),
         headers=headers,
     )
+
+@router.get("/media/{file_path:path}")
+def media_artifact(file_path: str, request: Request):
+    """Serve an artifact image inline for chat <img> (session auth, not CloudFront)."""
+    user_id = require_user_id(request)
+    s3_key, file_name = _s3_key_for_user_artifact(user_id, file_path)
+    ext = _ext_of(file_name)
+    media_type = _IMAGE_MEDIA_TYPES.get(ext)
+    if not media_type:
+        raise HTTPException(
+            status_code=400,
+            detail="Media endpoint supports .png / .jpg / .jpeg / .gif / .webp only",
+        )
+    data = _read_s3_bytes(s3_key)
+    headers = {
+        "Content-Disposition": _content_disposition(file_name, disposition="inline"),
+        "Cache-Control": "private, max-age=300",
+    }
+    return Response(content=data, media_type=media_type, headers=headers)
