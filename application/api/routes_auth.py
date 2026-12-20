@@ -160,7 +160,7 @@ def _set_session_cookie(response: Response, request: Request, user_id: str) -> N
         max_age=max_age,
     )
     if not cloudfront_cookies.set_signed_cookies(
-        response, secure=secure, max_age=max_age
+        response, secure=secure, user_id=user_id, max_age=max_age
     ):
         logger.warning(
             "CloudFront signed cookies not attached on login (signing material missing?)"
@@ -249,6 +249,7 @@ def get_session(request: Request, response: Response) -> SessionResponse | None:
     if not cloudfront_cookies.set_signed_cookies(
         response,
         secure=_cookie_secure(request),
+        user_id=user_id,
         max_age=session_cookie.session_max_age_seconds(),
     ):
         logger.warning(
