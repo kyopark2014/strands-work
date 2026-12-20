@@ -8,9 +8,10 @@ authorize URL in a popup:
   finish()  -> validates single-use state, exchanges the code, stores tokens
   get_access_token() -> returns a fresh token, refreshing with the refresh token
 
-Tokens are stored under ``{SESSION_STORAGE_DIR}/{user}/{provider.token_file}``.
-AgentCore Runtime receives the access token via the invoke payload; it cannot read
-this app-local file.
+Tokens are stored in the DynamoDB table of ``oauth_token_store`` (reachable by the
+ECS task role only). Legacy ``{SESSION_STORAGE_DIR}/{user}/{provider.token_file}``
+files are migrated on first read and deleted. AgentCore Runtime receives the access
+token via the invoke payload.
 """
 
 from __future__ import annotations
@@ -30,6 +31,11 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 logger = logging.getLogger("mcp_oauth")
+
+try:
+    from application import oauth_token_store
+except ImportError:  # pragma: no cover
+    import oauth_token_store  # type: ignore
 
 EXPIRY_SKEW_SECONDS = 120
 PENDING_TTL_SECONDS = 600
@@ -142,7 +148,16 @@ class McpOAuth:
         return path
 
     def _read(self, user_id: str) -> dict[str, Any] | None:
-        rec = _read_json(self.token_path(user_id))
+        try:
+            rec = oauth_token_store.get(user_id, self.p.name)
+            if not rec:
+                # One-time move of a legacy file off the shared mount.
+                rec = oauth_token_store.migrate_legacy_file(
+                    user_id, self.p.name, self.token_path(user_id)
+                )
+        except Exception as exc:
+            logger.warning("Failed to read %s token for %s: %s", self.p.name, user_id, exc)
+            return None
         if rec and (rec.get("access_token") or "").strip():
             return rec
         return None
@@ -150,16 +165,24 @@ class McpOAuth:
     def _write(self, user_id: str, data: dict[str, Any]) -> None:
         if not _utils().sanitize_user_path_segment(user_id):
             raise ValueError(f"Invalid user_id for {self.p.name} token path")
-        _write_json(self.token_path(user_id), data)
+        oauth_token_store.put(user_id, self.p.name, data)
+        self._remove_legacy_file(user_id)
 
-    def clear_token(self, user_id: str) -> None:
+    def _remove_legacy_file(self, user_id: str) -> None:
         path = self.token_path(user_id)
         try:
             if os.path.isfile(path):
                 os.remove(path)
-                logger.info("Cleared %s token for %s", self.p.name, user_id)
         except OSError as e:
+            logger.warning("Failed to remove legacy %s token file: %s", self.p.name, e)
+
+    def clear_token(self, user_id: str) -> None:
+        try:
+            oauth_token_store.delete(user_id, self.p.name)
+            logger.info("Cleared %s token for %s", self.p.name, user_id)
+        except Exception as e:
             logger.warning("Failed to clear %s token for %s: %s", self.p.name, user_id, e)
+        self._remove_legacy_file(user_id)
 
     # ----------------------------------------------------------------- metadata
     def _metadata(self) -> dict[str, Any]:
@@ -197,10 +220,6 @@ class McpOAuth:
         return client_id
 
     # ---------------------------------------------------------------- authorize
-    def _pending_path(self, state: str) -> str:
-        safe = "".join(c for c in state if c.isalnum() or c in "-_")
-        return os.path.join(self._app_dir(), f"pending_{safe}.json")
-
     def start(self, user_id: str, redirect_uri: str, *, write: bool = False) -> str:
         """Begin the flow; returns the URL the browser must open."""
         scope = self.p.read_scope
@@ -213,8 +232,9 @@ class McpOAuth:
         verifier = _b64url(secrets.token_bytes(48))
         challenge = _b64url(hashlib.sha256(verifier.encode("ascii")).digest())
         state = _b64url(secrets.token_bytes(24))
-        _write_json(
-            self._pending_path(state),
+        oauth_token_store.put_pending(
+            self.p.name,
+            state,
             {
                 "user_id": user_id,
                 "verifier": verifier,
@@ -277,16 +297,12 @@ class McpOAuth:
         """
         if not state or not code:
             raise ValueError("state and code are required")
-        pending_file = self._pending_path(state)
-        pending = _read_json(pending_file)
+        # Single use: the record is deleted as it is read.
+        pending = oauth_token_store.pop_pending(self.p.name, state)
         if not pending:
             raise ValueError("Unknown or expired OAuth state")
         if expected_user_id is not None and str(pending.get("user_id")) != str(expected_user_id):
             raise ValueError("Unknown or expired OAuth state")
-        try:
-            os.remove(pending_file)  # single use
-        except OSError:
-            pass
         age = _now() - float(pending.get("created_at", 0))
         if age > PENDING_TTL_SECONDS:
             raise ValueError("OAuth state expired")

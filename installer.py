@@ -67,7 +67,10 @@ SCHEDULE_AGENT_TOKEN_SECRET_NAME = f"{project_name}/schedule-agent-token"
 SCHEDULE_JOBS_TABLE_NAME = f"{project_name}-schedules"
 TASKS_TABLE_NAME = f"{project_name}-tasks"
 MESSAGES_TABLE_NAME = f"{project_name}-messages"
-TASK_STORE_TABLE_NAMES = [TASKS_TABLE_NAME, MESSAGES_TABLE_NAME]
+# Notion / Google Drive / Canva OAuth tokens. Reachable by the ECS task role only
+# (never by the AgentCore runtime role, which runs LLM-controlled code).
+OAUTH_TOKENS_TABLE_NAME = f"{project_name}-oauth-tokens"
+TASK_STORE_TABLE_NAMES = [TASKS_TABLE_NAME, MESSAGES_TABLE_NAME, OAUTH_TOKENS_TABLE_NAME]
 SCHEDULE_LAMBDA_NAME = f"lambda-schedule-for-{project_name}"
 SCHEDULE_LAMBDA_ROLE_NAME = f"role-lambda-schedule-for-{project_name}-{region}"
 SCHEDULER_INVOKE_ROLE_NAME = f"role-scheduler-invoke-for-{project_name}-{region}"
@@ -1730,6 +1733,17 @@ def create_task_store_tables() -> dict:
                 }
             ],
         },
+        {
+            "TableName": OAUTH_TOKENS_TABLE_NAME,
+            "AttributeDefinitions": [
+                {"AttributeName": "user_id", "AttributeType": "S"},
+                {"AttributeName": "provider", "AttributeType": "S"},
+            ],
+            "KeySchema": [
+                {"AttributeName": "user_id", "KeyType": "HASH"},
+                {"AttributeName": "provider", "KeyType": "RANGE"},
+            ],
+        },
     ]
     for spec in specs:
         name = spec["TableName"]
@@ -1752,6 +1766,7 @@ def create_task_store_tables() -> dict:
     return {
         "tasks_table": TASKS_TABLE_NAME,
         "messages_table": MESSAGES_TABLE_NAME,
+        "oauth_tokens_table": OAUTH_TOKENS_TABLE_NAME,
     }
 
 
