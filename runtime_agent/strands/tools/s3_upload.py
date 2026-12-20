@@ -87,6 +87,39 @@ def _artifact_user_segment() -> str:
         return "default"
 
 
+def _user_scoped_key(prefix: str, basename: str) -> str:
+    """``images|docs/{user}/{basename}`` so users never share or overwrite objects."""
+    return f"{prefix}/{_artifact_user_segment()}/{_safe_basename(basename)}"
+
+
+def assert_key_owned_by_current_user(key: str) -> None:
+    """Reject a PutObject key whose user segment is not the active chat user.
+
+    Keys are ``{user}/artifacts/...`` or ``artifacts|images|docs/{user}/...``.
+    The runtime role can write every user's prefix, so the check lives here.
+    """
+    import unicodedata
+
+    try:
+        import chat
+
+        user = workspace.sanitize_user_path_segment(getattr(chat, "user_id", None))
+    except Exception:
+        user = None
+    if not user:
+        raise PermissionError("Upload rejected: no active user_id for this session.")
+    parts = [p for p in (key or "").split("/") if p]
+    if len(parts) >= 3 and parts[1] == "artifacts":
+        owner = parts[0]
+    elif len(parts) >= 3 and parts[0] in ("artifacts", "images", "docs"):
+        owner = parts[1]
+    else:
+        owner = None
+    nfc = lambda v: unicodedata.normalize("NFC", v)
+    if owner is None or nfc(owner) != nfc(user):
+        raise PermissionError("Upload rejected: S3 key does not belong to the current user.")
+
+
 def _safe_relative_key(relative: str) -> str:
     """Keep nested folders; drop traversal and unsafe characters."""
     parts: list[str] = []
@@ -223,6 +256,7 @@ def put_object_and_wait(full_path: str, s3_key: str, *, content_type: str = "") 
     if not s3_bucket:
         raise RuntimeError("S3 bucket is not configured.")
     key = _nfc_s3_key(s3_key)
+    assert_key_owned_by_current_user(key)
     region = utils.get_aws_region()
     s3 = boto3.client("s3", region_name=region)
     put_params = {"Bucket": s3_bucket, "Key": key}
@@ -269,21 +303,21 @@ def build_s3_key(filepath: str, *, content_type: str = "") -> str:
             artifact_suffix, strip_user_prefix=agent_relative
         )
     if lower.startswith("images/") or lower.startswith("application/images/"):
-        return f"images/{basename}"
+        return _user_scoped_key("images", basename)
     if lower.startswith("docs/") or lower.startswith("application/docs/"):
-        return f"docs/{basename}"
+        return _user_scoped_key("docs", basename)
     if lower.startswith("contents/") or "/contents/" in lower:
         # Generated charts/images under contents/ → CloudFront /images/*
         if content_type.startswith("image/") or basename.lower().endswith(
             (".png", ".jpg", ".jpeg", ".gif", ".webp")
         ):
-            return f"images/{basename}"
-        return f"docs/{basename}"
+            return _user_scoped_key("images", basename)
+        return _user_scoped_key("docs", basename)
 
     if content_type.startswith("image/") or basename.lower().endswith(
         (".png", ".jpg", ".jpeg", ".gif", ".webp")
     ):
-        return f"images/{basename}"
+        return _user_scoped_key("images", basename)
 
     # Default non-image uploads (reports, etc.)
     if any(
@@ -293,7 +327,7 @@ def build_s3_key(filepath: str, *, content_type: str = "") -> str:
         # Prefer the workspace artifact tree when the path was ambiguous.
         return _artifacts_object_key(basename)
 
-    return f"docs/{basename}"
+    return _user_scoped_key("docs", basename)
 
 
 def _is_under_workspace(full_path: str) -> bool:
@@ -337,7 +371,7 @@ def upload_file_to_s3(filepath: str) -> str:
         else:
             s3_key = build_s3_key(filepath, content_type=content_type)
             if not is_shareable_s3_key(s3_key):
-                s3_key = f"docs/{_safe_basename(s3_key)}"
+                s3_key = _user_scoped_key("docs", s3_key)
 
         # Always PutObject: mount presence can lag the S3 API used by viewers.
         s3_key = put_object_and_wait(full_path, s3_key, content_type=content_type)
