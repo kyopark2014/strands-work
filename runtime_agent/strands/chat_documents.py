@@ -16,6 +16,7 @@ from langchain_core.messages import HumanMessage
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
+import file_ref_guard
 from chat_s3 import get_s3_client, get_s3_resource
 
 logger = logging.getLogger("chat")
@@ -667,6 +668,15 @@ def get_summary_of_uploaded_file(file_ref, st=None, prompt=""):
     Documents keep the existing docs/ load path.
     """
     import chat
+
+    # Defence in depth: the web tier already validates files[], but the payload
+    # reaches this runtime directly too. Only the caller's own files are read.
+    if not file_ref_guard.is_owned_file_ref(file_ref, chat.user_id):
+        logger.warning(
+            f"get_summary_of_uploaded_file: rejected foreign file ref for user={chat.user_id!r}: "
+            f"{(file_ref or '')[:120]!r}"
+        )
+        return "접근할 수 없는 파일입니다. 본인이 업로드한 파일만 사용할 수 있습니다."
 
     file_name = _file_name_from_ref(file_ref)
     if not file_name:

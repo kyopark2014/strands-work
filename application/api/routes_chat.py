@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
+from application.file_ref_guard import assert_owned_file_refs
 from application.api.routes_auth import _kick_graph_job, require_user_id
 from application import task_store
 from application.services.chat_stream_service import ChatStreamService
@@ -43,6 +44,11 @@ def chat_stream(task_id: str, body: ChatRequest, request: Request):
         raise HTTPException(status_code=404, detail="Task not found")
 
     files = [url.strip() for url in (body.files or []) if url and url.strip()]
+    try:
+        assert_owned_file_refs(files, user_id)
+    except PermissionError:
+        logger.warning("Rejected foreign files[] reference from user=%s", user_id)
+        raise HTTPException(status_code=400, detail="Invalid file reference")
     prompt = body.prompt.strip()
     if not prompt and files:
         has_workspace = any(f.startswith("/mnt/workspace/") for f in files)
