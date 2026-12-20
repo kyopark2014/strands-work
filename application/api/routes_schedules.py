@@ -68,6 +68,9 @@ def _assert_task_owner(task_id: str, user_id: str) -> dict[str, Any]:
 @router.post("/api/schedules")
 def create_schedule(body: CreateScheduleBody, request: Request) -> dict[str, Any]:
     user_id = schedule_auth.require_schedule_user(request)
+    bound_task = getattr(request.state, "schedule_task_id", "")
+    if bound_task and bound_task != body.task_id:
+        raise HTTPException(status_code=403, detail="Token is bound to another task")
     task = _assert_task_owner(body.task_id, user_id)
     runtime_session_id = (
         (body.runtime_session_id or "").strip()

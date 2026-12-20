@@ -100,7 +100,14 @@ def app_base_url() -> str:
     return "http://127.0.0.1:8501"
 
 
+def _user_token() -> str:
+    return (os.environ.get("SCHEDULE_USER_TOKEN") or "").strip()
+
+
 def resolve_user_id(cli_user_id: Optional[str] = None) -> str:
+    if _user_token():
+        # Identity is bound inside the token; never trust a CLI/env override.
+        return os.environ.get("USER_ID", "").strip() or "token-bound"
     for candidate in (
         cli_user_id,
         os.environ.get("USER_ID"),
@@ -188,6 +195,12 @@ def _sign(user_id: str, token: bytes) -> str:
 
 
 def _auth_headers(user_id: str) -> dict[str, str]:
+    user_token = _user_token()
+    if user_token:
+        return {
+            "Accept": "application/json",
+            "Authorization": f"ScheduleUser {user_token}",
+        }
     token, errors = _schedule_token()
     if not token:
         detail = "; ".join(errors) if errors else "no credentials"

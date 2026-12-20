@@ -96,6 +96,17 @@ class AgentCoreService:
         runtime_name = projectName.replace("-", "_") + "_" + agent_type
         return load_agentcore_config(runtime_name, agent_type=agent_type)
 
+    @staticmethod
+    def _schedule_token(user_id, task_id) -> str:
+        """Per-user token for the my-schedule skill (never the shared HMAC)."""
+        try:
+            from application import schedule_auth
+
+            return schedule_auth.mint_user_token(user_id, task_id or "")
+        except Exception as exc:
+            logger.warning("schedule token not minted: %s", exc)
+            return ""
+
     def build_payload(
         self,
         *,
@@ -128,6 +139,7 @@ class AgentCoreService:
                     bool(memory_enabled) if memory_enabled is not None else True
                 ),
                 "task_id": task_id or "",
+                "schedule_token": self._schedule_token(user_id, task_id),
                 "files": files or [],
                 "notion_access_token": notion_access_token or "",
             }

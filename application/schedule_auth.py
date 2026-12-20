@@ -3,8 +3,16 @@
 Scheme: ``Authorization: ScheduleAgent v1.<payload_b64>.<sig_b64>``
 Payload JSON: ``{"uid": "<user_id>", "exp": <unix_ts>}``
 
-AgentCore cannot read session-signing-key; it uses
-``{project}/schedule-agent-token`` (same pattern as vault-agent-token).
+Two credential kinds:
+
+* ``ScheduleUser v2.<payload>.<sig>`` - per-user, per-task, short-lived token
+  minted by the ECS app (``mint_user_token``) and handed to the AgentCore
+  runtime in the invoke payload. Payload ``{"uid", "tid", "exp"}``. The signing
+  key is derived from session-signing-key, which the runtime cannot read, so
+  the runtime cannot mint a token for another user.
+* ``ScheduleAgent v1.<payload>.<sig>`` - shared HMAC (``{project}/schedule-agent-token``)
+  used by the schedule Lambda for ``/api/internal`` with uid ``schedule-runner``
+  only. It no longer authorises user operations (local dev excepted).
 """
 
 from __future__ import annotations
@@ -27,6 +35,10 @@ logger = logging.getLogger("schedule_auth")
 
 SCHEME = "ScheduleAgent"
 VERSION = "v1"
+USER_SCHEME = "ScheduleUser"
+USER_VERSION = "v2"
+RUNNER_UID = "schedule-runner"
+USER_TOKEN_MAX_AGE_SECONDS = 2 * 60 * 60
 DEFAULT_MAX_AGE_SECONDS = 60 * 60  # 1 hour for AgentCore/Lambda calls
 _ENV_KEY = "SCHEDULE_AGENT_TOKEN"
 _LOCAL_KEY_FILE = Path(__file__).resolve().parent / "data" / ".schedule_agent_token"
@@ -170,6 +182,75 @@ def verify(credential: str) -> Optional[str]:
     return uid
 
 
+def _user_token_key() -> bytes:
+    """Key for per-user tokens, derived from the (runtime-unreadable) session key."""
+    try:
+        from application import session_cookie
+    except ImportError:
+        import session_cookie  # type: ignore
+
+    return hmac.new(
+        session_cookie.get_signing_key(), b"schedule-user-token/v2", hashlib.sha256
+    ).digest()
+
+
+def mint_user_token(
+    user_id: str,
+    task_id: str = "",
+    *,
+    max_age_seconds: int = USER_TOKEN_MAX_AGE_SECONDS,
+) -> str:
+    """Token bound to one user (and task) for the AgentCore runtime to use."""
+    uid = (user_id or "").strip()
+    if not uid or uid == RUNNER_UID:
+        raise ValueError("user_id required")
+    payload = json.dumps(
+        {
+            "uid": uid,
+            "tid": (task_id or "").strip(),
+            "exp": int(time.time()) + int(max_age_seconds),
+        },
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    payload_b64 = _b64encode(payload.encode("utf-8"))
+    sig = hmac.new(
+        _user_token_key(), payload_b64.encode("ascii"), hashlib.sha256
+    ).digest()
+    return f"{USER_VERSION}.{payload_b64}.{_b64encode(sig)}"
+
+
+def verify_user_token(credential: str) -> Optional[tuple[str, str]]:
+    """Return (uid, task_id) for a valid ScheduleUser credential, else None."""
+    parts = (credential or "").strip().split(".")
+    if len(parts) != 3 or parts[0] != USER_VERSION:
+        return None
+    _, payload_b64, sig_b64 = parts
+    try:
+        expected = hmac.new(
+            _user_token_key(), payload_b64.encode("ascii"), hashlib.sha256
+        ).digest()
+        if not hmac.compare_digest(expected, _b64decode(sig_b64)):
+            return None
+        payload = json.loads(_b64decode(payload_b64).decode("utf-8"))
+    except Exception:
+        return None
+    uid = (payload.get("uid") or "").strip()
+    exp = payload.get("exp")
+    if not uid or uid == RUNNER_UID or not isinstance(exp, int):
+        return None
+    if exp < int(time.time()):
+        return None
+    return uid, str(payload.get("tid") or "")
+
+
+def extract_schedule_user_token(request: Request) -> Optional[tuple[str, str]]:
+    auth = (request.headers.get("authorization") or "").strip()
+    if not auth.lower().startswith(f"{USER_SCHEME.lower()} "):
+        return None
+    return verify_user_token(auth[len(USER_SCHEME) + 1 :].strip())
+
+
 def extract_schedule_agent_user(request: Request) -> Optional[str]:
     auth = (request.headers.get("authorization") or "").strip()
     if not auth.lower().startswith(f"{SCHEME.lower()} "):
@@ -178,18 +259,32 @@ def extract_schedule_agent_user(request: Request) -> Optional[str]:
 
 
 def require_schedule_agent(request: Request) -> str:
-    """Require ScheduleAgent auth (Lambda / skill). Returns uid."""
+    """Lambda → /api/internal only: shared HMAC with the fixed runner uid."""
     uid = extract_schedule_agent_user(request)
-    if not uid:
+    if uid != RUNNER_UID:
         raise HTTPException(status_code=401, detail="ScheduleAgent auth required")
     return uid
 
 
+def _local_bypass(request: Request) -> bool:
+    try:
+        from application.api.routes_auth import local_auth_bypass_enabled
+    except ImportError:
+        from api.routes_auth import local_auth_bypass_enabled  # type: ignore
+
+    return local_auth_bypass_enabled(request)
+
+
 def require_schedule_user(request: Request) -> str:
-    """Accept ScheduleAgent or session cookie. Returns user_id."""
-    uid = extract_schedule_agent_user(request)
-    if uid and uid != "schedule-runner":
-        return uid
+    """Per-user token (runtime) or session cookie (browser). Returns user_id.
+
+    The shared ScheduleAgent HMAC never identifies a user, except in local
+    development (ALLOW_LOCAL_AUTH_BYPASS) where the runtime has no minted token.
+    """
+    user_token = extract_schedule_user_token(request)
+    if user_token:
+        request.state.schedule_task_id = user_token[1]
+        return user_token[0]
     try:
         from application.api.routes_auth import get_optional_user_id
     except ImportError:
@@ -198,9 +293,7 @@ def require_schedule_user(request: Request) -> str:
     session_uid = get_optional_user_id(request)
     if session_uid:
         return session_uid
-    if uid == "schedule-runner":
-        raise HTTPException(
-            status_code=401,
-            detail="ScheduleAgent uid required for user operations",
-        )
-    raise HTTPException(status_code=401, detail="User session or ScheduleAgent required")
+    uid = extract_schedule_agent_user(request)
+    if uid and uid != RUNNER_UID and _local_bypass(request):
+        return uid
+    raise HTTPException(status_code=401, detail="User session or schedule token required")

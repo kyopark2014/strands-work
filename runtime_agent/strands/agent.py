@@ -154,6 +154,12 @@ async def _run_agent_strands(payload):
     if cancel_id:
         run_cancel.clear(cancel_id)
 
+    schedule_token = (payload.get("schedule_token") or "").strip()
+    if schedule_token:
+        os.environ["SCHEDULE_USER_TOKEN"] = schedule_token
+    else:
+        os.environ.pop("SCHEDULE_USER_TOKEN", None)
+
     task_id = (payload.get("task_id") or "").strip()
     if task_id:
         os.environ["TASK_ID"] = task_id
