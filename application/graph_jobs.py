@@ -309,15 +309,6 @@ def _run_pipeline(user_id: str, force: bool = False) -> None:
             state.updated_at = now
             _running_users.discard(user_id)
         logger.info("Graph pipeline ready for user=%s", user_id)
-        try:
-            from application import utils
-
-            utils.sync_user_graph_to_runtime_storage(user_id)
-        except Exception:
-            logger.exception(
-                "Graph→runtime mirror failed for user=%s (pipeline still ready)",
-                user_id,
-            )
     except Exception as exc:
         with _lock:
             state = _get_or_create(user_id)
@@ -335,15 +326,10 @@ def republish_graph_html(
     user_id: str,
     *,
     pattern: str | None = None,
-    sync_runtime: bool = False,
 ) -> bool:
     """Re-render out/graph.html from existing graph.json using the given pattern.
 
-    Pattern switches only change the view HTML; ``graph.json`` is unchanged, so
-    full S3 mirroring is skipped by default (it was making UI switches wait on
-    uploading the whole ``graph/`` tree). Pass ``sync_runtime=True`` only when
-    callers need AgentCore Runtime storage updated; the extract pipeline already
-    mirrors after a successful run.
+    Pattern switches only change the view HTML; ``graph.json`` is unchanged.
     """
     user_id = (user_id or "").strip()
     if not user_id:
@@ -365,12 +351,4 @@ def republish_graph_html(
         logger.info("No graph.json to republish for %s (pattern=%s)", user_id, pid)
         return False
     logger.info("Republished graph HTML for %s pattern=%s → %s", user_id, pid, written)
-    if sync_runtime:
-        try:
-            utils.sync_user_graph_to_runtime_storage(user_id)
-        except Exception:
-            logger.exception(
-                "Graph→runtime mirror failed for user=%s after republish",
-                user_id,
-            )
     return True
