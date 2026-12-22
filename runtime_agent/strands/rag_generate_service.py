@@ -177,7 +177,7 @@ def run_rag_with_knowledge_base(query, st):
 
     st.info(f"{len(relevant_docs)}개의 관련된 문서를 얻었습니다.")
 
-    if "fable" in chat.model_id.lower():
+    if bedrock_data_retention.requires_aws_review(chat.model_id):
         bedrock_data_retention.ensure_fable_data_retention(
             chat.model_id,
             bedrock_region=chat.bedrock_region,

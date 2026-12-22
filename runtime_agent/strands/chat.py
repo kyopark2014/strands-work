@@ -370,7 +370,7 @@ def get_chat(extended_thinking):
     if model_type == "ergo":
         return _build_ergo_chat(profile, maxOutputTokens, _guardrail_config())
 
-    if "fable" in model_id.lower():
+    if bedrock_data_retention.requires_aws_review(model_id):
         bedrock_data_retention.ensure_fable_data_retention(
             model_id,
             bedrock_region=bedrock_region,
@@ -527,7 +527,7 @@ def _run_general_conversation(query):
     if memory_chain is None:
         initiate()  # Initialize memory_chain
 
-    if "fable" in model_id.lower():
+    if bedrock_data_retention.requires_aws_review(model_id):
         bedrock_data_retention.ensure_fable_data_retention(
             model_id,
             bedrock_region=bedrock_region,
