@@ -31,7 +31,7 @@ except ImportError:
     MemoryClient = None  # type: ignore
 
 # Configuration
-project_name = "strands-runtime" # at least 3 characters
+project_name = "strands-work" # at least 3 characters
 region = "us-west-2"
 AGENTCORE_GATEWAY_REGION = "us-west-2"
 AGENTCORE_WEBSEARCH_GATEWAY_NAME = "managed-agent"

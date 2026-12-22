@@ -2,7 +2,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from application.api.routes_auth import require_user_id
@@ -101,6 +101,36 @@ async def load_file(request: Request, file: UploadFile = File(...)):
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
+_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"}
+
+
+def _presigned_chat_image_url(
+    user_id: str, file_name: str, as_attachment: bool
+) -> str | None:
+    """Presigned GET for ``images/{user}/{file}``; None if the object is absent."""
+    from botocore.exceptions import ClientError
+
+    from application import utils
+
+    segment = utils._sanitize_s3_user_segment(user_id)
+    if not segment or not utils.s3_bucket:
+        return None
+    key = f"{utils.s3_image_prefix}/{segment}/{file_name}"
+    client = utils._s3_client_for_presign()
+    try:
+        client.head_object(Bucket=utils.s3_bucket, Key=key)
+    except ClientError:
+        return None
+    params = {"Bucket": utils.s3_bucket, "Key": key}
+    if as_attachment:
+        params["ResponseContentDisposition"] = (
+            f"attachment; filename*=UTF-8''{quote(file_name)}"
+        )
+    return client.generate_presigned_url(
+        "get_object", Params=params, ExpiresIn=3600
+    )
+
+
 @router.get("/view/{filename}")
 def view_loaded_file(
     filename: str,
@@ -123,6 +153,13 @@ def view_loaded_file(
 
     ext = Path(safe_name).suffix.lower()
     force_download = bool(download)
+
+    # Chat-attached images live at ``images/{user}/{file}`` (not under the
+    # Load-files upload prefix). Share them via a short-lived presigned URL.
+    if ext in _IMAGE_EXTENSIONS:
+        presigned = _presigned_chat_image_url(user_id, safe_name, force_download)
+        if presigned:
+            return RedirectResponse(presigned, status_code=302)
 
     try:
         if force_download or (

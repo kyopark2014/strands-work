@@ -15,7 +15,7 @@ import argparse
 from botocore.exceptions import ClientError
 
 # Configuration
-project_name = "strands-runtime"
+project_name = "strands-work"
 region = "us-west-2"
 AGENTCORE_GATEWAY_REGION = "us-west-2"
 AGENTCORE_WEBSEARCH_GATEWAY_NAME = "managed-agent"
@@ -2722,10 +2722,10 @@ def uninstall_agent_runtime(runtime_type: str = "strands") -> bool:
         runtime_type,
         "config.json",
     )
-    runtime_project_name = "strands-runtime"
+    runtime_project_name = "strands-work"
     try:
         with open(runtime_config_path, "r", encoding="utf-8") as f:
-            runtime_project_name = json.load(f).get("projectName", "strands-runtime")
+            runtime_project_name = json.load(f).get("projectName", "strands-work")
     except (OSError, json.JSONDecodeError):
         pass
     logger.info(f"  Agent runtime name: {agent_runtime_name(runtime_project_name)}")
