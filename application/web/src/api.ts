@@ -409,6 +409,10 @@ export const api = {
     }),
   getConfig: () => request<AppConfig>("/api/config"),
   listTasks: () => request<{ tasks: Task[] }>("/api/tasks"),
+  searchTasks: (query: string, limit = 50) =>
+    request<{ tasks: Task[] }>(
+      `/api/tasks/search?q=${encodeURIComponent(query)}&limit=${limit}`,
+    ),
   createTask: (body: Partial<Task>) =>
     request<Task>("/api/tasks", {
       method: "POST",
