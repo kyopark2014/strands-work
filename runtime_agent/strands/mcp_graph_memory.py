@@ -1,9 +1,9 @@
 """
-Knowledge Graph memory tool for MCP.
+Conversation Map memory tool for MCP.
 
 Wraps application.graph_query.query_user_graph — the same BFS/DFS + excerpt
 path used by POST /api/graph/query (graph UI document search) — so the agent
-can recall past conversation history stored in the user's knowledge graph.
+can recall past conversation history stored in the user's conversation map.
 
 Return shape mirrors mcp_memory.recall_memory(retrieve):
   success → {"text": [<content items LLM can cite>]}
@@ -35,6 +35,11 @@ _MAX_EXCERPTS = 12
 def _current_user_id() -> str:
     """User id injected into the MCP process env by chat.create_agent()."""
     return (os.environ.get("AGENTCORE_USER_ID") or "").strip()
+
+
+def _knowledge_graph_enabled() -> bool:
+    """Conversation Map flag injected by mcp_manager (from the invoke payload)."""
+    return (os.environ.get("KNOWLEDGE_GRAPH_ENABLED") or "1").strip() != "0"
 
 
 def _error(message: str) -> Dict[str, Any]:
@@ -90,7 +95,7 @@ def recall_graph_memory(
     budget: Optional[int] = 2000,
 ) -> Dict[str, Any]:
     """
-    Search the current user's knowledge graph for past history related to ``question``.
+    Search the current user's conversation map for past history related to ``question``.
 
     Same semantics as the graph UI document search (POST /api/graph/query).
     On success returns ``{"text": [...]}`` like memory retrieve.
@@ -115,9 +120,9 @@ def recall_graph_memory(
         budget,
     )
 
-    if not utils.is_knowledge_graph_enabled(user_id):
+    if not _knowledge_graph_enabled():
         return _error(
-            "Knowledge Graph is disabled in Settings. "
+            "Conversation Map is disabled in Settings. "
             "Enable it to search past conversation history."
         )
 
@@ -129,7 +134,7 @@ def recall_graph_memory(
     graph_json = graph_root / "out" / "graph.json"
     if not graph_json.is_file():
         return _error(
-            "그래프가 아직 없습니다. Knowledge Graph를 생성한 뒤 다시 검색하세요."
+            "그래프가 아직 없습니다. Conversation Map을 생성한 뒤 다시 검색하세요."
         )
 
     try:

@@ -1,4 +1,6 @@
 import boto3
+import hashlib
+import hmac
 from botocore.exceptions import ClientError, ConnectionError as BotocoreConnectionError
 from botocore.exceptions import EndpointConnectionError, ProxyConnectionError
 import logging
@@ -160,16 +162,55 @@ def load_agentcore_config(agent_name, agent_type=None):
         raise
 
 
-def runtime_session_id_for(user_id: str, history_mode: str) -> str:
-    """AgentCore runtimeSessionId (min length 33).
+def _session_id_key() -> bytes:
+    """Server-side key so a session id cannot be derived from a user id alone."""
+    try:
+        from application import session_cookie
+    except ImportError:
+        import session_cookie  # type: ignore
 
-    Chat mode: deterministic per user_id so history survives client restarts.
-    Agent mode: ephemeral session per request.
+    return hmac.new(
+        session_cookie.get_signing_key(), b"runtime-session-id/v1", hashlib.sha256
+    ).digest()
+
+
+def _workspace_segment(user_id: str | None) -> str:
+    """Same normalisation as ``utils.sanitize_user_path_segment`` (idempotent)."""
+    segment = str(user_id or "").strip()
+    segment = (
+        segment.replace("/", "_").replace("\\", "_").replace("..", "_")
+    ).lower()
+    return segment or "default"
+
+
+def workspace_session_id(user_id: str | None) -> str:
+    """Per-user AgentCore ``runtimeSessionId`` (36 chars, passes the 33+ rule).
+
+    The runtime's ``s3BucketMount`` prefix is ``users/{runtimeSessionId}/``, so
+    this value *is* the mount boundary: one user, one prefix. It is keyed with a
+    server secret (HMAC) so knowing a user id does not let anyone compute it.
+    ECS uses the same value to build ``users/{sid}/...`` object keys.
     """
-    if history_mode == "Enable" and user_id:
-        seed = f"agentcore-session-{user_id}"
-        session_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, seed))
-    else:
-        session_id = str(uuid.uuid4())
+    digest = hmac.new(
+        _session_id_key(),
+        f"session:{_workspace_segment(user_id)}".encode("utf-8"),
+        hashlib.sha256,
+    ).digest()
+    return str(uuid.UUID(bytes=digest[:16], version=5))
+
+
+def workspace_object_prefix(user_id: str | None) -> str:
+    """S3 key prefix (with trailing slash) of the user's runtime mount."""
+    return f"users/{workspace_session_id(user_id)}/"
+
+
+def runtime_session_id_for(user_id: str, history_mode: str = "Enable") -> str:
+    """AgentCore runtimeSessionId for ``user_id`` (``history_mode`` is ignored).
+
+    The id is fixed per user because it scopes the runtime's S3 mount. Task /
+    conversation isolation uses the per-task ``runtime_session_id`` that travels
+    in the invoke payload (and the Strands session id derived from it).
+    """
+    session_id = workspace_session_id(user_id)
     logger.info(f"runtime_session_id: {session_id} (history_mode={history_mode})")
     return session_id

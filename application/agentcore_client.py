@@ -10,6 +10,7 @@ try:
         load_agentcore_config,
         projectName,
         runtime_session_id_for,
+        workspace_session_id,
     )
     from application.agentcore_sse import (
         _finalize_agent_result,
@@ -29,6 +30,7 @@ except ImportError:
         load_agentcore_config,
         projectName,
         runtime_session_id_for,
+        workspace_session_id,
     )
     from agentcore_sse import (
         _finalize_agent_result,
@@ -107,6 +109,11 @@ class AgentCoreService:
             logger.warning("schedule token not minted: %s", exc)
             return ""
 
+    @staticmethod
+    def _workspace_session_id(user_id) -> str:
+        """Per-user AgentCore session; its id scopes the runtime's S3 mount."""
+        return workspace_session_id(user_id)
+
     def build_payload(
         self,
         *,
@@ -123,9 +130,21 @@ class AgentCoreService:
         task_id=None,
         notion_access_token=None,
     ) -> str:
+        # The runtime mounts only users/{sid}/, so it cannot read the ECS-side
+        # ``{user}/settings.json``; send the flag it needs in the payload.
+        try:
+            try:
+                from application import utils as _utils
+            except ImportError:
+                import utils as _utils  # type: ignore
+
+            knowledge_graph_enabled = _utils.is_knowledge_graph_enabled(user_id)
+        except Exception:
+            knowledge_graph_enabled = True
         return json.dumps(
             {
                 "prompt": prompt,
+                "knowledge_graph_enabled": bool(knowledge_graph_enabled),
                 "mcp_servers": mcp_servers,
                 "model_name": model_name,
                 "user_id": user_id,
@@ -253,9 +272,14 @@ class AgentCoreService:
         try:
             agent_core_client = self.create_runtime_client()
             logger.info(f"runtime_session_id: {runtime_session_id}")
+            # Header = per-user workspace session (scopes the runtime's
+            # s3BucketMount prefix); payload ``runtime_session_id`` = the task's
+            # conversation id (Strands session, cancel flag).
+            workspace_sid = self._workspace_session_id(user_id)
+            logger.info(f"workspace session (header): {workspace_sid}")
             response = agent_core_client.invoke_agent_runtime(
                 agentRuntimeArn=agent_runtime_arn,
-                runtimeSessionId=runtime_session_id,
+                runtimeSessionId=workspace_sid,
                 payload=payload,
                 qualifier="DEFAULT",  # DEFAULT or LATEST
             )

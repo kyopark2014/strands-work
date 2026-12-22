@@ -495,16 +495,17 @@ def init_mcp_clients(mcp_servers: list):
             if name in (
                 "memory",
                 "graph memory",
-                "wiki",
                 "kb-retriever",
                 "knowledge base",
             ) or server_key in (
                 "memory",
                 "graph memory",
-                "wiki",
                 "kb-retriever",
             ):
                 env["AGENTCORE_USER_ID"] = chat.user_id if chat.user_id else "default"
+                env["KNOWLEDGE_GRAPH_ENABLED"] = (
+                    "1" if getattr(chat, "knowledge_graph_enabled", True) else "0"
+                )
             logger.info(f"name: {name}, command: {command}, args: {args}, env: {env}")
 
             # Skip if command is a file path and the executable doesn't exist

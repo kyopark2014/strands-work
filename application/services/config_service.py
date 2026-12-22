@@ -83,8 +83,9 @@ def get_application_config(user_id: str | None = None) -> dict[str, Any]:
     """Full UI capability catalogs. Call only for authenticated sessions.
 
     Skills are loaded from {SESSION_STORAGE_DIR}/{user_id}/skills.list on the
-    shared S3 Files mount (same store as AgentCore ``/mnt/workspace``). Existing
-    runtime-updated lists are preserved; missing lists are seeded from
+    ECS app-data mount (separate from the runtime's per-user ``/mnt/workspace``;
+    user-created skills are discovered via S3 ``users/{sid}/{user}/skills/``). Existing
+    lists are preserved; missing lists are seeded from
     application/skills.list plus ``{user_id}/skills/``.
     """
     skills_path = utils.ensure_user_skills_list(user_id)

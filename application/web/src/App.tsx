@@ -822,6 +822,11 @@ export default function App() {
         return sortTasks([task, ...prev]);
       });
       skipNextMessageLoadRef.current = true;
+      // dispatchSend runs before React re-renders, so the effect that mirrors
+      // activeTaskId into this ref has not run yet. Update it synchronously, or
+      // the optimistic user bubble (and the final loadMessages) is skipped on
+      // the first message of a new task.
+      activeTaskIdRef.current = task.id;
       setActiveTaskId(task.id);
       setConfig((prev) =>
         prev

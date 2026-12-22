@@ -56,13 +56,10 @@ function resolveArtifactViewerHref(href: string | undefined): string | undefined
   if (!href) return href;
   try {
     const url = new URL(href, window.location.origin);
-    // Keep short-lived S3 presigned GET links as direct downloads.
-    if (
-      url.searchParams.has("X-Amz-Algorithm") ||
-      url.searchParams.has("X-Amz-Signature")
-    ) {
-      return href;
-    }
+    // S3 presigned GET links to .md/.json/.csv artifacts also open in the viewer
+    // (the agent hands out presigned URLs); other presigned files stay direct.
+    // Only the object path is used, so the signature/token never reach the viewer
+    // route, which re-reads the file with the logged-in session.
     const ext = String.raw`.+\.(?:md|markdown|json|csv)`;
     // Workspace: /{user}/artifacts/rest.ext
     let match = url.pathname.match(

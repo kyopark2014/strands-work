@@ -6564,7 +6564,6 @@ def build_config_from_deployment_state(
     opensearch_info: Optional[Dict[str, str]] = None,
     s3_bucket_name: Optional[str] = None,
     cloudfront_info: Optional[Dict[str, str]] = None,
-    s3_files_info: Optional[Dict[str, object]] = None,
     s3_files_app_data_info: Optional[Dict[str, object]] = None,
     cognito_info: Optional[Dict[str, str]] = None,
     agentcore_memory_role_arn: Optional[str] = None,
@@ -6610,9 +6609,7 @@ def build_config_from_deployment_state(
         config_data["agentcore_memory_role"] = agentcore_memory_role_arn
     if memory_id:
         config_data["memory_id"] = memory_id
-    config_data = apply_s3_files_config(
-        config_data, s3_files_info, s3_files_app_data_info
-    )
+    config_data = apply_s3_files_config(config_data, s3_files_app_data_info)
     return _merge_runtime_agent_settings(config_data)
 
 
@@ -9043,103 +9040,6 @@ def _add_security_group_to_vpc_endpoint_by_service(
         )
 
 
-def _ensure_agent_runtime_vpc_endpoint_access(
-    vpc_id: str,
-    agent_runtime_sg_id: str,
-) -> None:
-    """Allow AgentCore runtime tasks to reach private-subnet interface VPC endpoints."""
-    for service_name in (
-        f"com.amazonaws.{region}.bedrock-runtime",
-        f"com.amazonaws.{region}.bedrock-agentcore",
-        f"com.amazonaws.{region}.bedrock-agentcore-control",
-        f"com.amazonaws.{region}.secretsmanager",
-    ):
-        _add_security_group_to_vpc_endpoint_by_service(
-            vpc_id,
-            service_name,
-            agent_runtime_sg_id,
-        )
-
-
-def create_s3_files_session_storage(
-    vpc_info: Dict[str, str],
-    s3_bucket_name: str,
-) -> Dict[str, object]:
-    """Provision S3 Files for AgentCore Runtime only (agentcore-sessions/).
-
-    ECS must not mount this FS — app data lives on a separate app-data/ FS.
-    """
-    logger.info("[5.5/10] Creating S3 Files session storage (Runtime)")
-    vpc_id = vpc_info["vpc_id"]
-    private_subnets = vpc_info.get("private_subnets") or []
-    if len(private_subnets) < 1:
-        raise RuntimeError("At least one private subnet is required for S3 Files mount targets")
-
-    s3_bucket_arn = f"arn:aws:s3:::{s3_bucket_name}"
-    sync_role_arn = _get_or_create_s3files_sync_role(s3_bucket_arn)
-    file_system = _get_or_create_s3files_file_system(
-        s3_bucket_arn,
-        sync_role_arn,
-        prefix=S3_FILES_SESSION_PREFIX,
-        name_tag=f"s3files-for-{project_name}",
-    )
-    file_system_id = file_system["file_system_id"]
-
-    agent_runtime_sg_id = create_security_group(
-        vpc_id=vpc_id,
-        group_name=f"agent-runtime-sg-for-{project_name}",
-        description=f"Security group for AgentCore Runtime ({project_name})",
-    )
-    s3files_mount_sg_id = _get_or_create_s3files_mount_security_group(
-        vpc_id,
-        [agent_runtime_sg_id],
-    )
-    _ensure_security_group_nfs_access(agent_runtime_sg_id, s3files_mount_sg_id)
-
-    _ensure_s3files_mount_targets(
-        file_system_id,
-        private_subnets,
-        [s3files_mount_sg_id],
-    )
-    access_point_arn = _get_or_create_s3files_access_point(
-        file_system_id,
-        name_tag=f"s3files-ap-for-{project_name}",
-    )
-    # Runtime IAM role is created later by runtime_agent/*/installer.py.
-    # Apply FS policy now only on reinstall (role already exists); otherwise
-    # prepare_s3files_for_runtime() runs after install_agent_runtime().
-    prepare_s3files_for_runtime(
-        {
-            "file_system_id": file_system_id,
-            "access_point_arn": access_point_arn,
-        }
-    )
-    _ensure_agent_runtime_vpc_endpoint_access(
-        vpc_info["vpc_id"],
-        agent_runtime_sg_id,
-    )
-
-    logger.info("✓ S3 Files session storage ready")
-    logger.info(f"  File system: {file_system_id}")
-    logger.info(f"  Access point: {access_point_arn}")
-    logger.info(f"  Mount path: {SESSION_STORAGE_MOUNT_PATH}")
-    logger.info(f"  Prefix: {S3_FILES_SESSION_PREFIX or '/'}")
-    logger.info(f"  Runtime subnets: {', '.join(private_subnets)}")
-    logger.info(f"  Runtime security group: {agent_runtime_sg_id}")
-
-    return {
-        "file_system_id": file_system_id,
-        "file_system_arn": file_system.get("file_system_arn", ""),
-        "access_point_arn": access_point_arn,
-        "mount_path": SESSION_STORAGE_MOUNT_PATH,
-        "prefix": S3_FILES_SESSION_PREFIX,
-        "subnets": private_subnets,
-        "security_groups": [agent_runtime_sg_id],
-        "mount_sg_id": s3files_mount_sg_id,
-        "agent_runtime_sg_id": agent_runtime_sg_id,
-    }
-
-
 def _copy_s3_prefix_if_missing(
     bucket: str, src_prefix: str, dst_prefix: str
 ) -> int:
@@ -9343,57 +9243,6 @@ def _migrate_app_data_from_sessions(s3_bucket_name: str) -> None:
         logger.warning(f"  app-data migration skipped: {e}")
 
 
-def prepare_s3files_for_runtime(
-    s3_files_info: Optional[Dict[str, object]] = None,
-) -> bool:
-    """Apply session S3 Files FS policy for the AgentCore Runtime role.
-
-    Safe to call before the role exists (no-op + log) or after Runtime install.
-    Returns True when the policy was applied (or already applicable principals).
-    """
-    info = dict(s3_files_info or {})
-    file_system_id = str(info.get("file_system_id") or "").strip()
-    access_point_arn = str(info.get("access_point_arn") or "").strip()
-
-    if not file_system_id or not access_point_arn:
-        app_config = _read_local_json_config(
-            os.path.join(_project_root(), "application", "config.json")
-        )
-        runtime_config = _load_runtime_agent_config("strands")
-        file_system_id = (
-            file_system_id
-            or str(app_config.get("s3_files_file_system_id") or "").strip()
-            or str(runtime_config.get("s3_files_file_system_id") or "").strip()
-        )
-        access_point_arn = (
-            access_point_arn
-            or str(app_config.get("s3_files_access_point_arn") or "").strip()
-            or str(runtime_config.get("s3_files_access_point_arn") or "").strip()
-        )
-
-    if not file_system_id or not access_point_arn:
-        logger.warning(
-            "  Skipping S3 Files session FS policy: missing file system / access point"
-        )
-        return False
-
-    role_arn = _resolve_agent_runtime_role_arn()
-    if not _iam_role_exists(role_arn):
-        logger.info(
-            "  S3 Files session FS policy deferred until AgentCore Runtime role exists "
-            f"({_iam_role_name_from_arn(role_arn)})"
-        )
-        return False
-
-    _ensure_s3files_file_system_policy(
-        file_system_id,
-        access_point_arn,
-        [role_arn],
-    )
-    logger.info("  ✓ Applied S3 Files session FS policy for AgentCore Runtime")
-    return True
-
-
 def prepare_s3files_for_ecs(
     vpc_info: Dict[str, str],
     app_data_info: Dict[str, object],
@@ -9499,22 +9348,21 @@ def create_s3_files_app_data_storage(
 
 def apply_s3_files_config(
     app_config: Dict[str, object],
-    s3_files_info: Optional[Dict[str, object]],
     s3_files_app_data_info: Optional[Dict[str, object]] = None,
 ) -> Dict[str, object]:
-    """Attach S3 Files session + app-data settings to application config."""
-    if s3_files_info:
-        app_config["s3_files_file_system_id"] = s3_files_info.get("file_system_id", "")
-        app_config["s3_files_access_point_arn"] = s3_files_info.get(
-            "access_point_arn", ""
-        )
-        app_config["s3_files_mount_path"] = s3_files_info.get(
-            "mount_path", SESSION_STORAGE_MOUNT_PATH
-        )
-        app_config["agent_runtime_vpc_subnets"] = s3_files_info.get("subnets", [])
-        app_config["agent_runtime_security_groups"] = s3_files_info.get(
-            "security_groups", []
-        )
+    """Attach ECS app-data S3 Files settings to application config.
+
+    The Runtime no longer uses S3 Files: it mounts ``users/{runtimeSessionId}/``
+    through AgentCore ``s3BucketMount``. Stale Runtime S3 Files keys are removed.
+    """
+    for stale in (
+        "s3_files_file_system_id",
+        "s3_files_access_point_arn",
+        "s3_files_mount_path",
+        "agent_runtime_vpc_subnets",
+        "agent_runtime_security_groups",
+    ):
+        app_config.pop(stale, None)
     if s3_files_app_data_info:
         app_config["s3_files_app_data_file_system_id"] = s3_files_app_data_info.get(
             "file_system_id", ""
@@ -9721,9 +9569,6 @@ def main():
     if args.install_agent_runtime is not None:
         runtime_type = args.install_agent_runtime if args.install_agent_runtime else "strands"
         success = install_agent_runtime(runtime_type)
-        if success:
-            # Runtime role now exists — attach session S3 Files FS policy if FS is ready.
-            prepare_s3files_for_runtime()
         sys.exit(0 if success else 1)
     
     ensure_boto3_supports_agentcore_connector()
@@ -9752,7 +9597,6 @@ def main():
     agentcore_websearch_gateway_info = None
     agentcore_memory_role_arn = None
     memory_id = None
-    s3_files_info = None
     s3_files_app_data_info = None
     cognito_info = None
     deployment_success = False
@@ -9793,16 +9637,14 @@ def main():
         vpc_info = create_vpc()
         logger.info(f"VPC created...")
 
-        # 5.5. S3 Files session storage (Runtime / agentcore-sessions/)
+        # 5.5. Runtime workspace: AgentCore s3BucketMount (users/{runtimeSessionId}/)
+        # needs no VPC / NFS resources; the Runtime installer configures it.
         ecs_task_role_name = f"role-ecs-task-for-{project_name}-{region}"
-        s3_files_info = create_s3_files_session_storage(vpc_info, s3_bucket_name)
-        logger.info("S3 Files session storage created...")
 
         # 5.6. S3 Files app-data storage (ECS / app-data/)
         s3_files_app_data_info = create_s3_files_app_data_storage(
             vpc_info,
             s3_bucket_name,
-            mount_sg_id=str(s3_files_info.get("mount_sg_id") or ""),
             ecs_sg_id=vpc_info.get("ecs_sg_id", ""),
             ecs_task_role_name=ecs_task_role_name,
         )
@@ -9846,7 +9688,7 @@ def main():
             memory_id=memory_id,
         )
         app_environment = apply_s3_files_config(
-            app_environment, s3_files_info, s3_files_app_data_info
+            app_environment, s3_files_app_data_info
         )
         app_environment.update(schedule_info)
         if write_application_config(app_environment):
@@ -9863,9 +9705,6 @@ def main():
                     "✓ Merged agent_runtime_arn into application config for ECS: "
                     f"{app_environment.get('agent_runtime_arn', '')}"
                 )
-            # Runtime IAM role now exists — apply session S3 Files FS policy.
-            if s3_files_info:
-                prepare_s3files_for_runtime(s3_files_info)
             # Refresh ECS task role so AgentCore Resource ARNs include the real runtime
             # (e.g. strands_runtime-*), not only root project_name.
             ecs_roles = create_ecs_roles()
@@ -9877,12 +9716,6 @@ def main():
                 )
         else:
             logger.warning("Strands agent runtime installation failed or was skipped.")
-            if s3_files_info:
-                logger.warning(
-                    "  S3 Files session FS policy was not applied "
-                    "(AgentCore Runtime role missing). Re-run with "
-                    "--install-agent-runtime after fixing Runtime install."
-                )
 
         repository_uri = create_ecr_repository()
         image_build_tag = None
@@ -9956,11 +9789,10 @@ def main():
             logger.info(f"  Cognito User Pool: {cognito_info.get('cognito_user_pool_id')} ({cognito_info.get('cognito_user_pool_name')})")
             logger.info(f"  Cognito Client ID: {cognito_info.get('cognito_client_id')}")
             logger.info(f"  Cognito Admin: {cognito_info.get('cognito_admin_username')}")
-        if s3_files_info:
-            logger.info(f"  S3 Files Access Point: {s3_files_info.get('access_point_arn')}")
-            logger.info(
-                f"  Agent Runtime Subnets: {', '.join(s3_files_info.get('subnets', []))}"
-            )
+        logger.info(
+            f"  Runtime workspace: s3BucketMount users/{{runtimeSessionId}}/ at "
+            f"{SESSION_STORAGE_MOUNT_PATH} (PUBLIC)"
+        )
         if s3_files_app_data_info:
             logger.info(
                 f"  S3 Files (ECS app-data) AP: "
@@ -10009,9 +9841,9 @@ def main():
         config_path = _application_config_path()
         if app_environment is not None:
             config_data = app_environment
-            if s3_files_info or s3_files_app_data_info:
+            if s3_files_app_data_info:
                 config_data = apply_s3_files_config(
-                    config_data, s3_files_info, s3_files_app_data_info
+                    config_data, s3_files_app_data_info
                 )
         else:
             config_data = build_config_from_deployment_state(
@@ -10021,7 +9853,6 @@ def main():
                 opensearch_info=opensearch_info,
                 s3_bucket_name=s3_bucket_name,
                 cloudfront_info=cloudfront_info,
-                s3_files_info=s3_files_info,
                 s3_files_app_data_info=s3_files_app_data_info,
                 cognito_info=cognito_info,
                 agentcore_memory_role_arn=agentcore_memory_role_arn,

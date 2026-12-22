@@ -42,7 +42,7 @@ RUN pip install python-dotenv
 # Preinstall so aws documentation MCP skips uvx/PyPI cold start (see mcp_config.py)
 RUN pip install awslabs.aws-documentation-mcp-server
 
-# Strands runtime + graph embedding lib (hybrid wiki search on AgentCore)
+# Strands runtime + graph embedding lib (hybrid graph search on AgentCore)
 COPY runtime_agent/strands/ .
 COPY graph/lib/ graph/lib/
 

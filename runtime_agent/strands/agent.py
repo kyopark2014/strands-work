@@ -189,6 +189,7 @@ async def _run_agent_strands(payload):
         skillMode=skill_mode,
         guardrailEnabled=payload.get("guardrail_enabled"),
         memoryEnabled=payload.get("memory_enabled"),
+        knowledgeGraphEnabled=payload.get("knowledge_graph_enabled"),
         notionAccessToken=payload.get("notion_access_token"),
     )
     logger.info(f"guardrail_enabled: {chat.guardrail_enabled}")

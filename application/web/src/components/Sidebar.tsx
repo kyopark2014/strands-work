@@ -24,11 +24,8 @@ import {
   CloseIcon,
   SearchIcon,
   KnowledgeGraphIcon,
-  WikiIcon,
   SidebarToggleIcon,} from "./SidebarIcons";
 import { KnowledgeGraphModal } from "./KnowledgeGraphModal";
-import { WikiConfigureModal } from "./WikiConfigureModal";
-import { WikiGraphModal } from "./WikiGraphModal";
 import { SyncProgressModal } from "./SyncProgressModal";
 
 type DrawerKind =
@@ -37,12 +34,10 @@ type DrawerKind =
   | "strands"
   | "model"
   | "appearance"
-  | "wiki"
   | "knowledge"
   | null;
 
 const THEME_OPTIONS = ["Light", "Dark"] as const;
-const WIKI_OPTIONS = ["Sync", "Rebuild", "Graph", "Configure"] as const;
 const KNOWLEDGE_ACTIONS = ["Sync", "Rebuild", "Graph"] as const;
 
 function themeToLabel(theme: Theme): string {
@@ -105,33 +100,17 @@ export function Sidebar({
   const strandsBtnRef = useRef<HTMLButtonElement>(null);
   const modelBtnRef = useRef<HTMLButtonElement>(null);
   const appearanceBtnRef = useRef<HTMLButtonElement>(null);
-  const wikiBtnRef = useRef<HTMLButtonElement>(null);
   const knowledgeBtnRef = useRef<HTMLButtonElement>(null);
   const settingsSectionRef = useRef<HTMLDivElement>(null);
   const [settingsExpanded, setSettingsExpanded] = useState(false);
   const [scheduleListOpen, setScheduleListOpen] = useState(false);
   const [knowledgeGraphOpen, setKnowledgeGraphOpen] = useState(false);
-  const [wikiGraphOpen, setWikiGraphOpen] = useState(false);
-  const [wikiConfigureOpen, setWikiConfigureOpen] = useState(false);
   const [notionBusy, setNotionBusy] = useState(false);
   const [notionError, setNotionError] = useState<string | null>(null);
-  const [wikiSyncBusy, setWikiSyncBusy] = useState(false);
-  const [wikiSyncMessage, setWikiSyncMessage] = useState<string | null>(null);
-  const [wikiSyncProgress, setWikiSyncProgress] = useState<{
-    file?: string | null;
-    file_i?: number | null;
-    file_n?: number | null;
-    page?: number | null;
-    page_n?: number | null;
-    pct?: number | null;
-    aggregated?: boolean | null;
-  } | null>(null);
-  const [wikiSyncPopupOpen, setWikiSyncPopupOpen] = useState(false);
-  const [wikiSyncTitle, setWikiSyncTitle] = useState("Wiki Sync");
   const [knowledgeSyncBusy, setKnowledgeSyncBusy] = useState(false);
   const [knowledgeSyncMessage, setKnowledgeSyncMessage] = useState<string | null>(null);
   const [knowledgeSyncPopupOpen, setKnowledgeSyncPopupOpen] = useState(false);
-  const [knowledgeSyncTitle, setKnowledgeSyncTitle] = useState("Knowledge Sync");
+  const [knowledgeSyncTitle, setKnowledgeSyncTitle] = useState("Conversation Map Sync");
   const { theme, setTheme } = useTheme();
   const skills = activeTask?.skills ?? config?.default_skills ?? [];
   const mcpServers = activeTask?.mcp_servers ?? config?.default_mcp_servers ?? [];
@@ -168,189 +147,13 @@ export function Sidebar({
       if (!(target instanceof Element)) return;
       if (settingsSectionRef.current?.contains(target)) return;
       if (target.closest(".config-popover")) return;
-      if (
-        target.closest(
-          ".modal-overlay, .knowledge-graph-modal, .wiki-configure-modal, .sync-progress-modal",
-        )
-      )
-        return;
+      if (target.closest(".modal-overlay, .knowledge-graph-modal, .sync-progress-modal")) return;
       collapseSettings();
     }
 
     document.addEventListener("mousedown", onPointerDown);
     return () => document.removeEventListener("mousedown", onPointerDown);
   }, [settingsExpanded, onCloseDrawer]);
-
-  async function handleWikiAction(choice: string) {
-    if (choice === "Graph") {
-      setWikiGraphOpen(true);
-      handleSettingApplied();
-      return;
-    }
-    if (choice === "Configure") {
-      setWikiConfigureOpen(true);
-      handleSettingApplied();
-      return;
-    }
-    if (choice !== "Sync" && choice !== "Rebuild") return;
-    const full = choice === "Rebuild";
-    const label = full ? "Rebuild" : "동기화";
-    setWikiSyncTitle(full ? "Wiki Rebuild" : "Wiki Sync");
-    setWikiSyncPopupOpen(true);
-    setWikiSyncBusy(true);
-    setWikiSyncMessage(
-      full
-        ? "Wiki 전체 재빌드를 시작합니다…"
-        : "Wiki 동기화를 시작합니다…",
-    );
-    try {
-      const result = await api.syncWiki(full, modelName || undefined);
-      const status = result.status;
-      if (status === "error") {
-        setWikiSyncBusy(false);
-        setWikiSyncMessage(result.error || `Wiki ${label}에 실패했습니다.`);
-      } else if (status === "unchanged") {
-        setWikiSyncBusy(false);
-        setWikiSyncMessage(
-          full
-            ? "재빌드할 변경이 없습니다."
-            : "변경된 파일이 없습니다.",
-        );
-      } else {
-        // Keep syncing indicator; background poll clears it when done.
-        setWikiSyncBusy(true);
-        setWikiSyncMessage(
-          result.message ||
-            (full
-              ? "Wiki 전체 재빌드를 백그라운드에서 실행 중입니다."
-              : "Wiki 동기화를 백그라운드에서 실행 중입니다."),
-        );
-      }
-    } catch (err) {
-      setWikiSyncBusy(false);
-      setWikiSyncMessage(
-        err instanceof Error ? err.message : `Wiki ${label}에 실패했습니다.`,
-      );
-    } finally {
-      handleSettingApplied();
-    }
-  }
-
-
-  async function handleKnowledgeAction(choice: string) {
-    if (choice === "On" || choice === "Off") {
-      // Label shows current state; click toggles the opposite.
-      const enabled = choice === "Off";
-      try {
-        await onPatchKnowledgeGraphEnabled?.(enabled);
-      } finally {
-        handleSettingApplied();
-      }
-      return;
-    }
-    if (choice === "Graph") {
-      setKnowledgeGraphOpen(true);
-      handleSettingApplied();
-      return;
-    }
-    if (choice !== "Sync" && choice !== "Rebuild") return;
-    const force = choice === "Rebuild";
-    const label = force ? "Rebuild" : "동기화";
-    setKnowledgeSyncTitle(force ? "Knowledge Rebuild" : "Knowledge Sync");
-    setKnowledgeSyncPopupOpen(true);
-    setKnowledgeSyncBusy(true);
-    setKnowledgeSyncMessage(
-      force
-        ? "Knowledge 전체 재빌드를 시작합니다…"
-        : "Knowledge 동기화를 시작합니다…",
-    );
-    try {
-      const result = await api.rebuildGraph(force);
-      const status = result.status;
-      if (status === "error") {
-        setKnowledgeSyncBusy(false);
-        setKnowledgeSyncMessage(
-          result.error || `Knowledge ${label}에 실패했습니다.`,
-        );
-      } else if (status === "skipped_cooldown") {
-        setKnowledgeSyncBusy(false);
-        setKnowledgeSyncMessage(
-          force
-            ? "이미 재빌드가 진행 중이거나 잠시 대기 중입니다."
-            : "잠시 후 다시 동기화할 수 있습니다.",
-        );
-      } else if (status === "disabled") {
-        setKnowledgeSyncBusy(false);
-        setKnowledgeSyncMessage(
-          "Knowledge가 Off 상태입니다. On으로 켠 뒤 다시 시도하세요.",
-        );
-      } else if (status === "queued" || status === "running") {
-        setKnowledgeSyncBusy(true);
-        setKnowledgeSyncMessage(
-          result.message ||
-            (force
-              ? "Knowledge 전체 재빌드를 백그라운드에서 실행 중입니다."
-              : "Knowledge 동기화를 백그라운드에서 실행 중입니다."),
-        );
-      } else {
-        setKnowledgeSyncBusy(false);
-        setKnowledgeSyncMessage(
-          force
-            ? "Knowledge 재빌드가 완료되었습니다."
-            : "Knowledge 동기화가 완료되었습니다.",
-        );
-      }
-    } catch (err) {
-      setKnowledgeSyncBusy(false);
-      setKnowledgeSyncMessage(
-        err instanceof Error ? err.message : `Knowledge ${label}에 실패했습니다.`,
-      );
-    } finally {
-      handleSettingApplied();
-    }
-  }
-
-  useEffect(() => {
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-
-    async function pollWikiSync() {
-      try {
-        const next = await api.getWikiStatus();
-        if (cancelled) return;
-        const busy = next.status === "queued" || next.status === "running";
-        setWikiSyncBusy(busy);
-        if (next.progress) {
-          setWikiSyncProgress(next.progress);
-        }
-        if (busy) {
-          setWikiSyncMessage(
-            next.message || "Wiki 동기화를 백그라운드에서 실행 중입니다.",
-          );
-          timer = setTimeout(pollWikiSync, 1500);
-          return;
-        }
-        if (next.status === "ready") {
-          setWikiSyncMessage("Wiki 동기화가 완료되었습니다.");
-        } else if (next.status === "unchanged") {
-          setWikiSyncMessage("변경된 파일이 없습니다.");
-        } else if (next.status === "error") {
-          setWikiSyncMessage(next.error || "Wiki 동기화에 실패했습니다.");
-        }
-      } catch {
-        if (cancelled) return;
-        if (wikiSyncBusy) {
-          timer = setTimeout(pollWikiSync, 4000);
-        }
-      }
-    }
-
-    void pollWikiSync();
-    return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
-    };
-  }, [wikiSyncBusy]);
 
   useEffect(() => {
     let cancelled = false;
@@ -364,15 +167,15 @@ export function Sidebar({
         setKnowledgeSyncBusy(busy);
         if (busy) {
           setKnowledgeSyncMessage(
-            next.message || "Knowledge 동기화를 백그라운드에서 실행 중입니다.",
+            next.message || "Conversation Map 동기화를 백그라운드에서 실행 중입니다.",
           );
           timer = setTimeout(pollKnowledgeSync, 2500);
           return;
         }
         if (next.status === "ready") {
-          setKnowledgeSyncMessage("Knowledge 동기화가 완료되었습니다.");
+          setKnowledgeSyncMessage("Conversation Map 동기화가 완료되었습니다.");
         } else if (next.status === "error") {
-          setKnowledgeSyncMessage(next.error || "Knowledge 동기화에 실패했습니다.");
+          setKnowledgeSyncMessage(next.error || "Conversation Map 동기화에 실패했습니다.");
         }
       } catch {
         if (cancelled) return;
@@ -490,6 +293,78 @@ export function Sidebar({
   function handleDrawerClose() {
     onCloseDrawer();
     setSettingsExpanded(false);
+  }
+
+  async function handleKnowledgeAction(choice: string) {
+    if (choice === "On" || choice === "Off") {
+      const enabled = choice === "Off";
+      try {
+        await onPatchKnowledgeGraphEnabled?.(enabled);
+      } finally {
+        handleSettingApplied();
+      }
+      return;
+    }
+    if (choice === "Graph") {
+      setKnowledgeGraphOpen(true);
+      handleSettingApplied();
+      return;
+    }
+    if (choice !== "Sync" && choice !== "Rebuild") return;
+    const force = choice === "Rebuild";
+    const label = force ? "Rebuild" : "동기화";
+    setKnowledgeSyncTitle(force ? "Conversation Map Rebuild" : "Conversation Map Sync");
+    setKnowledgeSyncPopupOpen(true);
+    setKnowledgeSyncBusy(true);
+    setKnowledgeSyncMessage(
+      force
+        ? "Conversation Map 전체 재빌드를 시작합니다…"
+        : "Conversation Map 동기화를 시작합니다…",
+    );
+    try {
+      const result = await api.rebuildGraph(force);
+      const status = result.status;
+      if (status === "error") {
+        setKnowledgeSyncBusy(false);
+        setKnowledgeSyncMessage(
+          result.error || `Conversation Map ${label}에 실패했습니다.`,
+        );
+      } else if (status === "skipped_cooldown") {
+        setKnowledgeSyncBusy(false);
+        setKnowledgeSyncMessage(
+          force
+            ? "이미 재빌드가 진행 중이거나 잠시 대기 중입니다."
+            : "잠시 후 다시 동기화할 수 있습니다.",
+        );
+      } else if (status === "disabled") {
+        setKnowledgeSyncBusy(false);
+        setKnowledgeSyncMessage(
+          "Conversation Map이 Off 상태입니다. On으로 켠 뒤 다시 시도하세요.",
+        );
+      } else if (status === "queued" || status === "running") {
+        setKnowledgeSyncBusy(true);
+        setKnowledgeSyncMessage(
+          result.message ||
+            (force
+              ? "Conversation Map 전체 재빌드를 백그라운드에서 실행 중입니다."
+              : "Conversation Map 동기화를 백그라운드에서 실행 중입니다."),
+        );
+      } else {
+        setKnowledgeSyncBusy(false);
+        setKnowledgeSyncMessage(
+          force
+            ? "Conversation Map 재빌드가 완료되었습니다."
+            : "Conversation Map 동기화가 완료되었습니다.",
+        );
+      }
+    } catch (err) {
+      setKnowledgeSyncBusy(false);
+      setKnowledgeSyncMessage(
+        err instanceof Error ? err.message : `Conversation Map ${label}에 실패했습니다.`,
+      );
+    } finally {
+      handleSettingApplied();
+    }
   }
 
 
@@ -773,28 +648,16 @@ export function Sidebar({
                 <span>Strands ({strandsTools.length})</span>
               </button>
               <button
-                ref={wikiBtnRef}
-                type="button"
-                className={`sidebar-menu-btn${drawer === "wiki" || wikiSyncBusy ? " is-active" : ""}`}
-                aria-expanded={drawer === "wiki"}
-                aria-haspopup="dialog"
-                title={wikiSyncMessage ?? "Wiki"}
-                onClick={() => toggleDrawer("wiki")}
-              >
-                <WikiIcon className="sidebar-icon" />
-                <span>{wikiSyncBusy ? "Wiki (Syncing…)" : "Wiki"}</span>
-              </button>
-              <button
                 ref={knowledgeBtnRef}
                 type="button"
                 className={`sidebar-menu-btn${drawer === "knowledge" || knowledgeSyncBusy ? " is-active" : ""}`}
                 aria-expanded={drawer === "knowledge"}
                 aria-haspopup="dialog"
-                title={knowledgeSyncMessage ?? "Knowledge"}
+                title={knowledgeSyncMessage ?? "Conversation Map"}
                 onClick={() => toggleDrawer("knowledge")}
               >
                 <KnowledgeGraphIcon className="sidebar-icon" />
-                <span>{knowledgeSyncBusy ? "Knowledge (Syncing…)" : "Knowledge"}</span>
+                <span>{knowledgeSyncBusy ? "Conversation Map (Syncing…)" : "Conversation Map"}</span>
               </button>
               <label className="sidebar-menu-btn settings-toggle">
                 <GuardrailIcon className="sidebar-icon" />
@@ -989,22 +852,9 @@ export function Sidebar({
         }}
       />
 
-      {drawer === "wiki" && (
-        <ConfigDrawer
-          title="Wiki"
-          options={[...WIKI_OPTIONS]}
-          selected={[]}
-          mode="single"
-          anchorEl={wikiBtnRef.current}
-          onChange={(next) => {
-            if (next[0]) void handleWikiAction(next[0]);
-          }}
-          onClose={handleDrawerClose}
-        />
-      )}
       {drawer === "knowledge" && (
         <ConfigDrawer
-          title="Knowledge"
+          title="Conversation Map"
           options={[
             ...KNOWLEDGE_ACTIONS,
             knowledgeGraphEnabled ? "On" : "Off",
@@ -1022,27 +872,8 @@ export function Sidebar({
       {knowledgeGraphOpen && (
         <KnowledgeGraphModal
           userId={userId}
-          title={`${brandTitle} Knowledge Graph`}
+          title={`${brandTitle} Conversation Map`}
           onClose={() => setKnowledgeGraphOpen(false)}
-        />
-      )}
-
-      {wikiGraphOpen && (
-        <WikiGraphModal onClose={() => setWikiGraphOpen(false)} />
-      )}
-
-      {wikiConfigureOpen && (
-        <WikiConfigureModal onClose={() => setWikiConfigureOpen(false)} />
-      )}
-
-
-      {wikiSyncPopupOpen && (
-        <SyncProgressModal
-          title={wikiSyncTitle}
-          busy={wikiSyncBusy}
-          message={wikiSyncMessage}
-          progress={wikiSyncProgress}
-          onClose={() => setWikiSyncPopupOpen(false)}
         />
       )}
 

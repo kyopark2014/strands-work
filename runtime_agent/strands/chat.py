@@ -39,6 +39,7 @@ accountId = config.get("accountId", None)
 knowledge_base_id = config.get("knowledge_base_id", None)
 account_id = config.get("accountId", None)
 user_id = "agent"
+knowledge_graph_enabled = True  # set per request from the payload (ECS owns settings.json)
 
 if accountId is None:
     try:
@@ -164,10 +165,12 @@ def update(
     skillMode=None,
     guardrailEnabled=None,
     memoryEnabled=None,
+    knowledgeGraphEnabled=None,
     notionAccessToken=None,
 ):
     global model_name, model_id, model_type, reasoning_mode, debug_mode, skill_mode
     global models, user_id, bedrock_region, guardrail_enabled, memory_enabled
+    global knowledge_graph_enabled
     global notion_access_token
 
     if userId is not None and userId != user_id:
@@ -203,6 +206,9 @@ def update(
     if guardrailEnabled is not None and guardrail_enabled != guardrailEnabled:
         guardrail_enabled = guardrailEnabled
         logger.info(f"guardrail_enabled: {guardrail_enabled}")
+
+    if knowledgeGraphEnabled is not None:
+        knowledge_graph_enabled = bool(knowledgeGraphEnabled)
 
     if memoryEnabled is not None and memory_enabled != memoryEnabled:
         memory_enabled = memoryEnabled

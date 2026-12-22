@@ -1,5 +1,8 @@
 # Amazon S3 Files — strands-runtime 적용 가이드
 
+> **참고:** strands-runtime의 Runtime은 더 이상 S3 Files를 쓰지 않고 AgentCore `s3BucketMount`(`users/{runtimeSessionId}/`)로 `/mnt/workspace`를 마운트합니다. 이 문서는 이전 방식과 ECS app-data용 S3 Files 참고용으로 남겨 둡니다. 현재 구조는 [README.md](./README.md#세션별-파일-격리)를 참고하세요.
+
+
 이 문서는 **Amazon S3 Files**가 무엇인지, **strands-runtime**에서 왜·어떻게 쓰는지, boto3로 생성하는 방법, 필요한 IAM 권한, 런타임 동작을 정리합니다.
 
 관련 코드:

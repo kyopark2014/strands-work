@@ -161,7 +161,6 @@ def upload_to_s3_artifacts(file_bytes, file_name):
         logger.info(f"content_type: {content_type}")
 
         from tools.workspace import get_user_artifacts_dir, sanitize_user_path_segment
-        from tools.s3_upload import workspace_mount_object_key
 
         user_seg = sanitize_user_path_segment(getattr(chat, "user_id", None)) or "default"
         safe_name = os.path.basename(file_name) or file_name
@@ -173,22 +172,21 @@ def upload_to_s3_artifacts(file_bytes, file_name):
         with open(local_path, "wb") as handle:
             handle.write(file_bytes)
 
-        if workspace_mount_object_key(local_path):
-            logger.info("artifact written on workspace mount: %s", s3_key)
-        else:
-            s3_client = get_s3_client()
-            user_meta = {  # user-defined metadata
-                "content_type": content_type,
-                "model_name": chat.model_name,
-            }
-            response = s3_client.put_object(
-                Bucket=chat.s3_bucket,
-                Key=s3_key,
-                ContentType=content_type,
-                Metadata=user_meta,
-                Body=file_bytes,
-            )
-            logger.info(f"upload response: {response}")
+        # The workspace mount is users/{sid}/, not the bucket root CloudFront
+        # serves, so always publish the public key with PutObject.
+        s3_client = get_s3_client()
+        user_meta = {  # user-defined metadata
+            "content_type": content_type,
+            "model_name": chat.model_name,
+        }
+        response = s3_client.put_object(
+            Bucket=chat.s3_bucket,
+            Key=s3_key,
+            ContentType=content_type,
+            Metadata=user_meta,
+            Body=file_bytes,
+        )
+        logger.info(f"upload response: {response}")
 
         url = (
             chat.path

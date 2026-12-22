@@ -18,15 +18,15 @@ AgentCore의 runtime은 배포를 위해 Docker를 이용합니다. 현재(2025.
 
 ### Operation Architecture
 
-Web UI(`application/server.py`, `application/web/`)에서 New task·Skills·MCP·Strands Tools·모델을 선택하면 `application/agentcore_client.py`가 AgentCore Runtime(`invoke_agent_runtime`)으로 SSE 요청을 보냅니다. 태스크마다 별도 `runtimeSessionId`로 Strands `FileSessionManager` 세션이 격리됩니다. Runtime은 `runtime_agent/strands/agent.py`의 `agent_strands` 엔트리포인트에서 Strands Agent, Agent Skills, MCP를 연결한 뒤 Amazon Bedrock으로 추론합니다.
+Web UI(`application/server.py`, `application/web/`)에서 New task·Skills·MCP·Strands Tools·모델을 선택하면 `application/agentcore_client.py`가 AgentCore Runtime(`invoke_agent_runtime`)으로 SSE 요청을 보냅니다. AgentCore `runtimeSessionId` 헤더는 **사용자별 고정 값**(S3 마운트 prefix 결정)이고, 태스크별 대화 이력은 payload의 `runtime_session_id`로 Strands `S3SessionManager` 세션이 격리됩니다. Runtime은 `runtime_agent/strands/agent.py`의 `agent_strands` 엔트리포인트에서 Strands Agent, Agent Skills, MCP를 연결한 뒤 Amazon Bedrock으로 추론합니다.
 
 | 모드 | 모듈 | 설명 |
 |------|------|------|
-| **Agent (Chat)** | `application/server.py` → `agentcore_client.run_agent` | 태스크별 `runtimeSessionId`로 Strands 대화 이력 유지 |
+| **Agent (Chat)** | `application/server.py` → `agentcore_client.run_agent` | 태스크별 `runtime_session_id`(payload)로 Strands 대화 이력 유지, 헤더 `runtimeSessionId`는 사용자별 워크스페이스 |
 | Strands Runtime | `runtime_agent/strands/agent.py` | Strands SDK `Agent` + `MCPClientManager` + strands_tools |
 | Web UI | 루트 `Dockerfile` → ECS | FastAPI + React SPA |
 
-`strands-runtime`은 **ECS(Web UI)** 와 **AgentCore Runtime(Strands 서버)** 가 모두 **private subnet** 에 배포됩니다.
+`strands-runtime`에서 **ECS(Web UI)** 는 **private subnet** 에, **AgentCore Runtime(Strands 서버)** 은 `s3BucketMount`를 쓰기 위해 **PUBLIC 네트워크 모드**(VPC 밖)로 배포됩니다.
 
 ```mermaid
 flowchart TB
@@ -115,7 +115,7 @@ MCP는 `websearch`, `knowledge base`, `aws documentation`, `trade info`, `web_fe
 
 ### 네트워크 설정
 
-`strands-runtime`은 **ECS(Web UI)** 와 **AgentCore Runtime(Strands 서버)** 가 모두 **private subnet** 에 배포됩니다. 이 환경에서는 인터넷으로 직접 나가지 않으므로, AWS API 호출은 **VPC Interface/Gateway Endpoint** 로, 외부 MCP·npm·cross-region 트래픽은 **NAT Gateway** 로 egress 를 열어야 합니다.
+`strands-runtime`에서 **ECS(Web UI)** 는 **private subnet**, **AgentCore Runtime(Strands 서버)** 은 **PUBLIC 모드**(VPC 밖)입니다. ECS는 인터넷으로 직접 나가지 않으므로 AWS API 호출은 **VPC Interface/Gateway Endpoint** 로, 외부 트래픽은 **NAT Gateway** 로 egress 를 엽니다. Runtime은 AgentCore가 관리하는 네트워크에서 AWS API·인터넷에 직접 접근하므로 Runtime용 VPC Endpoint·NAT·security group이 필요하지 않습니다. (이전 S3 Files(NFS) 방식은 Runtime을 VPC에 두어야 했습니다.)
 
 [installer.py](./installer.py) 가 신규 VPC 생성뿐 아니라 **기존 VPC 재사용 시**에도 아래 리소스를 자동으로 맞춥니다.
 
@@ -126,10 +126,10 @@ MCP는 `websearch`, `knowledge base`, `aws documentation`, `trade info`, `web_fe
                               ↓
                     ECS App (private subnet)
                               ↓ bedrock-agentcore VPC Endpoint
-                    AgentCore Runtime (private subnet, VPC mode)
+                    AgentCore Runtime (PUBLIC 모드, s3BucketMount)
                               ↓
               MCP: websearch (us-west-2 Gateway) / web_fetch (npm)
-                              ↓ NAT Gateway (public subnet 경유)
+                              ↓ Runtime 에서 직접 egress (NAT 불필요)
                          Internet
 ```
 
@@ -137,7 +137,7 @@ MCP는 `websearch`, `knowledge base`, `aws documentation`, `trade info`, `web_fe
 |-----------|--------|----------------|
 | ALB | Public | IGW |
 | ECS Fargate | Private | VPC Endpoint + NAT |
-| AgentCore Runtime | Private | VPC Endpoint + NAT |
+| AgentCore Runtime | VPC 밖 (PUBLIC 모드) | 직접 (Endpoint·NAT 불필요) |
 
 #### VPC Interface Endpoint (us-west-2)
 
@@ -154,9 +154,11 @@ Private subnet 워크로드가 **같은 리전(us-west-2)** AWS API 에 도달�
 | Amazon Bedrock Runtime | `com.amazonaws.us-west-2.bedrock-runtime` | Strands 모델 호출 (별도 생성) |
 | Amazon S3 | `com.amazonaws.us-west-2.s3` (Gateway) | ECR 레이어·아티팩트·스토리지 |
 
-Endpoint 는 private subnet 에 배치되며, ECS security group 과 Agent Runtime security group 모두 ingress(443) 를 허용해야 합니다.
+Endpoint 는 private subnet 에 배치되며, ECS security group 이 ingress(443) 를 허용해야 합니다. Runtime은 VPC 밖이라 security group이 없습니다. 표의 "Runtime" 관련 용도는 이전 VPC 모드 기준이며, 현재는 ECS 용도로만 쓰입니다.
 
 #### NAT Gateway 와 private route table
+
+> Runtime이 PUBLIC 모드로 바뀐 뒤에는 아래 Websearch/Web_fetch MCP 트래픽이 Runtime에서 직접 나가므로 **Runtime 때문에 NAT가 필요하지는 않습니다.** NAT는 private subnet의 ECS가 외부로 나가야 할 때만 필요합니다. 아래 표는 Runtime이 VPC에 있던 이전 구성 기준입니다.
 
 아래 트래픽은 **VPC Endpoint 만으로는 처리할 수 없습니다.** Public subnet 에 **NAT Gateway** 를 두고, private subnet 전용 route table 에 `0.0.0.0/0 → NAT` 를 연결합니다 (`ensure_private_subnet_nat_routing()`).
 
@@ -167,7 +169,7 @@ Endpoint 는 private subnet 에 배치되며, ECS security group 과 Agent Runti
 | **Web_fetch MCP** | `npx -y mcp-server-fetch-typescript` 가 **npm registry** (`registry.npmjs.org`) 접속 필요 |
 | **외부 URL fetch** | web_fetch·일반 HTTP 도구가 public 인터넷 대상에 접근 |
 
-Websearch gateway 는 installer 가 `AGENTCORE_GATEWAY_REGION = "us-west-2"` 에 생성합니다. Runtime 은 us-west-2 VPC 에 있으므로 동일 리전 VPC Endpoint 또는 NAT 가 필요할 수 있습니다.
+Websearch gateway 는 installer 가 `AGENTCORE_GATEWAY_REGION = "us-west-2"` 에 생성합니다. Runtime 은 PUBLIC 모드라 VPC Endpoint·NAT 없이 gateway 에 접근합니다.
 
 `application/config.json` 에 `agentcore_websearch_gateway_url` 이 있어도, gateway 에 **HTTPS로 연결**할 때는 여전히 NAT 가 필요합니다.
 
@@ -183,7 +185,7 @@ Websearch gateway 는 installer 가 `AGENTCORE_GATEWAY_REGION = "us-west-2"` 에
 1. `npx` 로 `mcp-server-fetch-typescript` 패키지 다운로드 (인터넷)  
 2. 런타임 중 대상 URL HTTP fetch (인터넷)
 
-채팅 UI 기본 MCP 가 `['websearch', 'web_fetch']` 이므로, **NAT 없이** 배포하면 MCP 초기화 단계에서 요청이 멈춘 것처럼 보일 수 있습니다. MCP 없이 동작 확인 시 payload 에 `mcp_servers: []` 를 사용할 수 있습니다.
+Runtime 이 PUBLIC 모드이므로 NAT 없이도 `websearch`·`web_fetch` MCP 가 동작합니다. MCP 없이 동작 확인 시 payload 에 `mcp_servers: []` 를 사용할 수 있습니다.
 
 #### installer 자동 설정
 
@@ -192,8 +194,7 @@ Websearch gateway 는 installer 가 `AGENTCORE_GATEWAY_REGION = "us-west-2"` 에
 1. **VPC** — public/private subnet, security group  
 2. **NAT Gateway** — public subnet 에 생성, private subnet → `private-rt-{project}` 연결  
 3. **VPC Endpoint** — 위 표의 Interface/Gateway Endpoint  
-4. **Agent Runtime VPC** — Runtime 을 private subnet + 전용 SG 로 배포 (`networkMode: VPC`)  
-5. **S3 Files** — 세션 스토리지(NFS)용 mount target  
+4. **ECS app-data S3 Files** — ECS 전용 mount target (Runtime은 `s3BucketMount` + `PUBLIC`이라 VPC·NFS 불필요)  
 
 기존 VPC 를 재사용해도 private subnet 이 이미 있으면 NAT·route table 연결을 **다시 검증·보완**합니다.
 
@@ -202,9 +203,9 @@ Websearch gateway 는 installer 가 `AGENTCORE_GATEWAY_REGION = "us-west-2"` 에
 | 증상 | CloudWatch 로그 힌트 | 확인 사항 |
 |------|----------------------|-----------|
 | UI 는 열리나 채팅 무응답 | ECS: `agentcore_client` 이후 로그 없음 | `bedrock-agentcore`, `bedrock-agentcore-control` Endpoint |
-| Runtime cold start 120초 초과 | Runtime: `utils.py` 까지만 반복 | `secretsmanager` Endpoint |
-| MCP 로드 후 멈춤 | Runtime: `mcp_servers: ['websearch', 'web_fetch']` 이후 정지 | **NAT Gateway**, private route `0.0.0.0/0 → NAT` |
-| Websearch 만 실패 | gateway us-west-2 관련 timeout | NAT + IAM(InvokeGateway) |
+| 업로드한 파일을 에이전트가 못 읽음 | Runtime: `workspace file unavailable on mount` | S3에 `users/{sid}/{user}/upload/…` 객체가 있는지, Runtime 역할의 `SessionMount*` IAM, 헤더 세션 ID |
+| Websearch 만 실패 | gateway us-west-2 관련 timeout | IAM(InvokeGateway), gateway URL |
+| 파일 링크가 열리지 않음 | `upload_file_to_s3` 결과 | presigned URL 만료(최대 12시간, Runtime 임시 자격 증명 수명에 묶임) |
 
 로그 그룹:
 
@@ -214,9 +215,9 @@ Websearch gateway 는 installer 가 `AGENTCORE_GATEWAY_REGION = "us-west-2"` 에
 #### 비용 참고
 
 - **VPC Interface Endpoint**: 시간당·데이터 처리 요금  
-- **NAT Gateway**: 시간당 요금 + NAT 처리 데이터 요금 (websearch/web_fetch 사용 시 발생)
+- **NAT Gateway**: 시간당 요금 + NAT 처리 데이터 요금 (private subnet의 ECS가 외부로 나갈 때만 발생. Runtime은 PUBLIC 모드라 해당 없음)
 
-운영 환경에서 MCP 를 쓰지 않는다면 NAT 없이 VPC Endpoint 만으로도 기본 채팅(`mcp_servers: []`)은 가능합니다. Websearch·Web_fetch 를 쓰려면 NAT 구성을 권장합니다.
+Runtime의 MCP(Websearch·Web_fetch)는 NAT와 무관하게 동작합니다. ECS가 외부 인터넷에 접근할 필요가 없다면 VPC Endpoint 만으로도 충분합니다.
 
 ### AgentCore 소개
 
@@ -354,7 +355,7 @@ application/server.py                   runtime_agent/strands/agent.py
 application/web/ (React)                        │
         ▼                                         ▼
 application/agentcore_client.py  ──SSE──▶  strands_agent.py
-  invoke_agent_runtime                      FileSessionManager (/mnt/workspace)
+  invoke_agent_runtime                      S3SessionManager (users/{sid}/.strands-sessions/)
 ```
 
 ### `application/` — Web UI (ECS)
@@ -445,7 +446,7 @@ DYNAMODB_ENDPOINT_URL=http://localhost:8000 AWS_REGION=us-west-2 python -m unitt
 runtime_agent/strands/
 ├── agent.py                # BedrockAgentCoreApp 엔트리포인트 (agent_strands)
 ├── strands_agent.py        # Strands Agent, BedrockModel, MCP·Skill·도구 바인딩
-├── chat.py                 # FileSessionManager 기반 대화 메모리
+├── chat.py                 # 사용자·모델 상태, Guardrail, 파일 로딩 (세션 이력은 strands_agent.py의 S3SessionManager)
 ├── skill.py                # SkillManager, get_skill_instructions 도구
 ├── mcp_config.py           # 선택된 MCP → stdio subprocess command/args 매핑
 ├── mcp_server_*.py         # MCP 서버 (retrieve, trade_info 등)
@@ -536,6 +537,8 @@ response = client.create_agent_runtime(
 
 print(f"✓ Agent runtime created: {response['agentRuntimeArn']}")
 ```
+
+위 예시는 managed `sessionStorage`를 쓰는 최소 형태입니다. 이 프로젝트의 실제 설정(`s3BucketMount`, platform V2)은 [Session Storage](#session-storage)를 참고하세요.
 
 Agent에서 MCP server로 요청을 보낼때에는 아래와 같이 IAM 인증을 수행하기 위하여 request에 X-Amz-Security-Token을 포함합니다. 이를 위해 httpx의 event hook을 이용해 아래와 같이 구현할 수 있습니다. 상세코드는 [agent.py](https://github.com/kyopark2014/agent-runtime/blob/main/runtime_agent/Strands/agent.py)을 참조합니다.
 
@@ -661,18 +664,17 @@ async def agent_strands(payload):
 
 ## Session Storage
 
-AgentCore Runtime에서 context를 관리하려면 **Session Storage**를 사용합니다. 이 프로젝트는 배포 후에도 대화 이력·agent state를 유지하기 위해 **Amazon S3 Files**를 `/mnt/workspace`에 마운트하고, Strands **`FileSessionManager`**가 해당 경로에 세션을 저장합니다. (`s3_files_access_point_arn`이 없으면 managed `sessionStorage` + `PUBLIC` 모드로 fallback합니다.)
+AgentCore Runtime에서 context를 관리하려면 **Session Storage**를 사용합니다. 이 프로젝트는 AgentCore Runtime **platform V2**의 **`s3BucketMount`** 로 사용자별 S3 prefix(`users/{runtimeSessionId}/`)만 `/mnt/workspace`에 마운트합니다. Strands 대화 이력은 같은 prefix 아래(`.strands-sessions/`)에 S3 API로 저장되므로 Runtime version 업데이트 후에도 유지됩니다. 자세한 내용은 [세션별 파일 격리](#세션별-파일-격리)를 참고하세요. (이전 S3 Files(NFS) 방식은 [s3files.md](./s3files.md)에 남겨 두었습니다.)
 
 ### Runtime 생성 시 filesystem 활용
 
 [runtime_agent/strands/installer.py](./runtime_agent/strands/installer.py)의 `create_agent_runtime_func()` / `update_agent_runtime_func()`에서 runtime을 생성·갱신할 때 `/mnt/workspace`를 마운트합니다. (`/mnt/` 하위 경로 필수)
 
-#### S3 Files를 이용하는 경우
+#### s3BucketMount를 이용하는 경우
 
-- **기본 (S3 Files)**: `s3FilesAccessPoint` + `networkMode: VPC`
-- **fallback**: `sessionStorage` + `networkMode: PUBLIC` (`s3_files_access_point_arn` 없을 때)
+- **기본 (`s3BucketMount`)**: `s3BucketMount` + `platformVersion: V2` + `networkMode: PUBLIC` (VPC·NFS 불필요)
 
-아래는 **S3 Files 모드(기본)** 의 전체 `create_agent_runtime` 호출 예시입니다. `config`에는 루트 [installer.py](./installer.py)가 `application/config.json`에 기록한 S3 Files·VPC 키가 들어 있습니다.
+아래는 **`s3BucketMount` 모드**의 `create_agent_runtime` 호출 예시입니다.
 
 ```python
 import boto3
@@ -691,21 +693,18 @@ response = client.create_agent_runtime(
     },
     filesystemConfigurations=[
         {
-            "s3FilesAccessPoint": {
-                "accessPointArn": config["s3_files_access_point_arn"],
+            "s3BucketMount": {
+                "bucket": bucket_name,
+                # AgentCore가 invoke의 runtimeSessionId로 치환합니다.
+                "prefix": "users/{runtimeSessionId}/",
                 "mountPath": "/mnt/workspace",
             }
         }
     ],
-    networkConfiguration={
-        "networkMode": "VPC",
-        "networkModeConfig": {
-            "subnets": config["agent_runtime_vpc_subnets"],
-            "securityGroups": config["agent_runtime_security_groups"],
-        },
-    },
+    networkConfiguration={"networkMode": "PUBLIC"},
     roleArn=config["agent_runtime_role"],
     protocolConfiguration={"serverProtocol": "HTTP"},
+    platformVersion="V2",
 )
 
 print(response["agentRuntimeArn"])
@@ -713,7 +712,7 @@ print(response["agentRuntimeArn"])
 
 #### Runtime의 Session Storage를 사용하는 경우
 
-Runtime이 가지고 있는 managed session storage만 쓸 때의 형태는 아래와 같습니다. Session Storage는 추가 요청이 없을때에도 2주간 저장되고 세션당 1G까지 저장됩니다. 다만, Runtime 재배포로 version이 업데이트되면, 세션이 초기화되므로, 세션 정보가 애플리케이션의 목적에 중요하다면, S3 Files를 권장합니다.
+Runtime이 가지고 있는 managed session storage만 쓸 때의 형태는 아래와 같습니다. Session Storage는 추가 요청이 없을때에도 2주간 저장되고 세션당 1G까지 저장됩니다. 다만, Runtime 재배포로 version이 업데이트되면, 세션이 초기화되므로, 세션 정보가 애플리케이션의 목적에 중요하다면, 이 프로젝트처럼 `s3BucketMount`(S3 prefix 마운트)를 권장합니다.
 
 ```python
 response = client.create_agent_runtime(
@@ -740,26 +739,25 @@ response = client.create_agent_runtime(
 
 #### Session Manager 활용
 
-filesystemConfigurations에서 설정한 Session Storage는 runtime에서 아래처럼 Session Manager를 이용해 활용할 수 있습니다.
+`/mnt/workspace`는 Mountpoint for Amazon S3 기반이라 rename·append·in-place 수정을 지원하지 않습니다. Strands `FileSessionManager`는 원자적 `os.replace`를 쓰므로 이 마운트에 직접 저장할 수 없습니다. 그래서 runtime에서는 같은 사용자 prefix 아래에 **`S3SessionManager`** 로 저장합니다([strands_agent.py](./runtime_agent/strands/strands_agent.py)의 `create_session_manager()`).
 
 ```python
 from strands import Agent
-from strands.session.file_session_manager import FileSessionManager
-from bedrock_agentcore.runtime.context import BedrockAgentCoreContext
+from strands.session.s3_session_manager import S3SessionManager
 
-# Create a session manager with a unique session ID 
-session_manager = FileSessionManager(
-	session_id=BedrockAgentCoreContext.get_session_id(),
-	storage_dir="/mnt/workspace"
+# AgentCore 헤더 세션 ID = 사용자별 고정 ID (마운트 prefix)
+workspace_sid = BedrockAgentCoreContext.get_session_id()
+
+session_manager = S3SessionManager(
+    session_id=task_runtime_session_id,          # payload의 task별 ID
+    bucket=bucket,
+    prefix=f"users/{workspace_sid}/.strands-sessions",
 )
-
-# Create an agent with the session manager
 agent = Agent(session_manager=session_manager)
-
-agent("Hello!") # This conversation is persisted
+agent("Hello!")  # 대화가 s3://bucket/users/{sid}/.strands-sessions/ 에 저장됨
 ```
 
-### Conversation Manager와 File Session Manager의 차이
+### Conversation Manager와 Session Manager의 차이
 
 Strands Agent는 `conversation_manager`와 `session_manager`를 **독립적으로** 받을 수 있으며, **함께 사용하는 것이 정상적인 패턴**입니다. 두 매니저는 역할이 다릅니다.
 
@@ -767,8 +765,8 @@ Strands Agent는 `conversation_manager`와 `session_manager`를 **독립적으�
 |---|---|---|
 | **역할** | 모델에 보낼 **대화 컨텍스트 관리** | 대화·상태 **영속 저장** |
 | **관심사** | 메모리, 토큰 한도, 컨텍스트 길이 | 프로세스 재시작 후에도 세션 유지 |
-| **동작 시점** | 매 호출/턴에서 in-memory로 동작 | 메시지·상태 변경 시 파일에 저장 |
-| **현재 구현** | `SlidingWindowConversationManager(window_size=50)` | `FileSessionManager(session_id=..., storage_dir="/mnt/workspace")` |
+| **동작 시점** | 매 호출/턴에서 in-memory로 동작 | 메시지·상태 변경 시 S3에 저장 |
+| **현재 구현** | `SlidingWindowConversationManager(window_size=50)` | `S3SessionManager(session_id=<task id>, prefix="users/{sid}/.strands-sessions")` |
 
 **`conversation_manager`** — "지금 모델에게 뭘 보여줄까?"
 
@@ -779,14 +777,14 @@ Strands Agent는 `conversation_manager`와 `session_manager`를 **독립적으�
 
 **`session_manager`** — "다음에 다시 켜도 기억할까?"
 
-- 메시지, agent state, `conversation_manager_state`를 **디스크에 저장**
-- AgentCore Runtime의 session storage(`/mnt/workspace`)와 연동
+- 메시지, agent state, `conversation_manager_state`를 **S3에 저장**
+- 사용자별 S3 prefix(`users/{sid}/.strands-sessions/`)에 저장하며, 이 prefix는 `/mnt/workspace` 마운트와 같은 사용자 영역입니다
 - 재시작 후 세션 복원
 
 둘을 같이 쓰면 역할이 다음과 같이 나뉩니다.
 
 ```
-[전체 대화 히스토리]  ← session_manager가 디스크에 저장
+[전체 대화 히스토리]  ← session_manager가 S3에 저장
         ↓
 [슬라이딩 윈도우 50턴] ← conversation_manager가 모델에 전달할 부분만 선택
         ↓
@@ -797,15 +795,16 @@ Strands Agent는 `conversation_manager`와 `session_manager`를 **독립적으�
 
 ```python
 from strands.agent.conversation_manager import SlidingWindowConversationManager
-from strands.session.file_session_manager import FileSessionManager
+from strands.session.s3_session_manager import S3SessionManager
 
 conversation_manager = SlidingWindowConversationManager(
     window_size=50,
 )
 
-session_manager = FileSessionManager(
-    session_id="test-session",
-    storage_dir="/mnt/workspace"
+session_manager = S3SessionManager(
+    session_id=task_runtime_session_id,   # payload의 task별 ID
+    bucket=bucket,
+    prefix=f"users/{workspace_sid}/.strands-sessions",  # 헤더 세션 ID = 사용자별 prefix
 )
 
 agent = Agent(
@@ -826,9 +825,9 @@ SDK 내부에서도 함께 동작하도록 설계되어 있습니다.
 **주의사항**
 
 - `session_id`는 사용자/요청별로 고유하게 설정해야 합니다. 고정값(`"test-session"`)을 쓰면 모든 사용자가 같은 세션을 공유합니다.
-- `window_size=50`이면 디스크에는 전체 대화가 저장되지만, 모델에는 최근 50턴만 전달됩니다.
-- `/mnt/workspace`는 AgentCore session storage 마운트가 있어야 `FileSessionManager`가 정상 동작합니다.
-- Runtime **Version 업데이트 후에도** 세션을 유지하려면 아래 [S3 Files 활용](#s3-files-활용)을 참고하세요. 이 프로젝트는 기본적으로 S3 Files를 `/mnt/workspace`에 마운트합니다.
+- `window_size=50`이면 S3에는 전체 대화가 저장되지만, 모델에는 최근 50턴만 전달됩니다.
+- `FileSessionManager`는 로컬/managed `sessionStorage` 디스크에서 동작합니다. `s3BucketMount`는 rename·append를 지원하지 않으므로 이 프로젝트는 `S3SessionManager`를 사용합니다.
+- Runtime **Version 업데이트 후에도** 세션을 유지하려면 [세션별 파일 격리](#세션별-파일-격리)를 참고하세요. 이 프로젝트는 `s3BucketMount`(`users/{sid}/`)와 S3 기반 세션 저장을 사용합니다.
 
 ### Prompt Caching
 
@@ -846,251 +845,65 @@ python test_prompt_caching.py
 python test_prompt_caching.py --model-id openai.gpt-5.6-sol --region us-east-2
 ```
 
-### S3 Files 활용
+## 세션별 파일 격리
 
-AgentCore의 **Managed session storage**(`sessionStorage`)는 Runtime **Version 업데이트 시 세션 데이터가 초기화**됩니다. 배포 후에도 대화 이력·agent state를 유지하려면, 이 프로젝트는 **Amazon S3 Files**를 bring-your-own 파일시스템으로 마운트해 `/mnt/workspace`에 영속 저장합니다.
+이전에는 AgentCore Runtime의 `/mnt/workspace`가 S3 Files(NFS)로 버킷 루트 전체를 마운트했습니다. 그래서 에이전트가 실행한 코드가 `/mnt/workspace`를 직접 열면 다른 사용자의 파일이 보였고, 사용자 구분은 `{user}/...` 폴더와 애플리케이션 코드([file_ref_guard.py](./runtime_agent/strands/file_ref_guard.py))에만 의존했습니다. 이를 AgentCore Runtime **platform V2**의 `s3BucketMount`로 바꿔, 세션마다 자기 prefix만 마운트합니다.
 
-| 항목 | Managed `sessionStorage` | S3 Files `s3FilesAccessPoint` (현재 기본) |
-|------|--------------------------|-------------------------------------------|
-| API 키 | `sessionStorage` | `s3FilesAccessPoint` |
-| Network | `PUBLIC` | `VPC` (private subnet 필수) |
-| Version 업데이트 후 | 데이터 삭제 | **유지** |
-| 실제 저장소 | AgentCore managed | S3 bucket `agentcore-sessions/` prefix |
-| Runtime Agent 코드 | `storage_dir="/mnt/workspace"` | 동일 (변경 없음) |
-
-#### 왜 S3 Files인가
-
-- Managed storage는 stop/resume 사이클에는 유용하지만, `update_agent_runtime`으로 새 Version이 생기면 `/mnt/workspace`가 비워집니다.
-- S3 Files는 AWS 문서 기준 **Runtime Version 업데이트의 영향을 받지 않습니다**.
-- `FileSessionManager`가 쓰는 마운트 경로(`/mnt/workspace`)를 그대로 유지할 수 있어 Runtime Agent 코드 변경이 최소화됩니다.
-
-#### 전체 아키텍처
-
-```mermaid
-flowchart TB
-    subgraph root_installer ["installer.py (루트)"]
-        A[create_vpc] --> B[create_s3_files_session_storage]
-        B --> B2[create_s3_files_app_data_storage]
-        B2 --> C[apply_s3_files_config → application/config.json]
-    end
-
-    subgraph s3files_aws ["S3 Files (AWS)"]
-        D[S3 agentcore-sessions/ → Runtime]
-        D2[S3 app-data/ → ECS]
-        E[Session FS + Mount Targets]
-        E2[App-data FS + Mount Targets]
-        F[Session Access Point]
-        F2[App-data Access Point]
-    end
-
-    subgraph runtime_installer ["runtime_agent/strands/installer.py"]
-        G[create_agent_runtime]
-        H["filesystemConfigurations: s3FilesAccessPoint"]
-        I["networkMode: VPC"]
-    end
-
-    subgraph runtime_agent ["strands_agent.py"]
-        J["FileSessionManager(storage_dir=/mnt/workspace)"]
-    end
-
-    B --> D
-    B --> E
-    B --> F
-    B2 --> D2
-    B2 --> E2
-    B2 --> F2
-    C --> G
-    G --> H
-    G --> I
-    H --> J
-    F --> J
-```
-
-#### 배포 흐름 (`installer.py`)
-
-VPC 생성 직후 session FS(`[5.5]`)와 app-data FS(`[5.6]`)를 **멱등**으로 프로비저닝합니다.
-
-1. **`_get_or_create_s3files_sync_role()`** — S3 ↔ NFS 동기화용 IAM role
-2. **Session FS** — `agentcore-sessions/` prefix, Runtime-only FS policy
-3. **App-data FS** — `app-data/` prefix, ECS-only FS policy + 마이그레이션
-4. **Security groups** — runtime/ECS SG ↔ mount target SG, NFS **TCP 2049**
-5. **Access points** — FS별 POSIX `uid/gid: 0/0`
-6. **VPC endpoints** — Bedrock VPC endpoint에 runtime SG 추가
-
-생성 결과는 `apply_s3_files_config()`로 `application/config.json`에 기록됩니다.
-
-```json
-{
-  "s3_files_file_system_id": "fs-xxxxxxxx",
-  "s3_files_access_point_arn": "arn:aws:s3files:us-west-2:...:file-system/fs-xxx/access-point/fsap-xxx",
-  "s3_files_app_data_file_system_id": "fs-yyyyyyyy",
-  "s3_files_app_data_access_point_arn": "arn:aws:s3files:.../access-point/...",
-  "s3_files_app_data_mount_path": "/mnt/app-data",
-  "agent_runtime_vpc_subnets": ["subnet-aaa", "subnet-bbb"],
-  "agent_runtime_security_groups": ["sg-runtime-xxx"]
-}
-```
-
-이후 `install_agent_runtime("strands")`가 `runtime_agent/strands/installer.py`를 subprocess로 실행합니다.
-
-#### AgentCore Runtime 연결 (`runtime_agent/strands/installer.py`)
-
-`application/config.json`의 S3 Files 키는 `_ensure_config_defaults()`에서 `runtime_agent/strands/config.json`으로 동기화됩니다.
-
-**저장소 모드 분기** — `s3_files_access_point_arn` 유무로 결정합니다.
+| 구분 | 이전 (S3 Files) | 현재 (`s3BucketMount`) |
+|------|----------------|------------------------|
+| 마운트 대상 | 버킷 루트 전체 (NFS access point) | `users/{runtimeSessionId}/` 만 |
+| Runtime platform | V1 + VPC 모드 | **V2** + PUBLIC 모드 |
+| 필요한 인프라 | file system, mount target, access point, sync role, NFS 2049 보안 그룹 | 없음 (AgentCore가 Mountpoint for Amazon S3 실행) |
+| 격리 경계 | 애플리케이션 코드 | AgentCore 마운트 + IAM 조건 |
 
 ```python
-# runtime_agent/strands/installer.py
-
-def _uses_s3_files_session_storage(config: dict) -> bool:
-    return bool(config.get("s3_files_access_point_arn"))
-
-def session_storage_filesystem_configurations(config: dict):
-    access_point_arn = config.get("s3_files_access_point_arn")
-    if access_point_arn:
-        return [{
-            "s3FilesAccessPoint": {
-                "accessPointArn": access_point_arn,
-                "mountPath": "/mnt/workspace",
-            }
-        }]
-    # fallback: managed session storage
-    return [{"sessionStorage": {"mountPath": "/mnt/workspace"}}]
-
-def agent_runtime_network_configuration(config: dict):
-    if not _uses_s3_files_session_storage(config):
-        return {"networkMode": "PUBLIC"}
-    return {
-        "networkMode": "VPC",
-        "networkModeConfig": {
-            "subnets": config["agent_runtime_vpc_subnets"],
-            "securityGroups": config["agent_runtime_security_groups"],
-        },
+filesystemConfigurations=[{
+    "s3BucketMount": {
+        "bucket": "<project bucket>",
+        "prefix": "users/{runtimeSessionId}/",
+        "mountPath": "/mnt/workspace",
     }
+}]
+platformVersion="V2"
+networkConfiguration={"networkMode": "PUBLIC"}
 ```
 
-`create_agent_runtime_func()` / `update_agent_runtime_func()`는 위 헬퍼의 결과를 [Session Storage](#session-storage) 절의 전체 `create_agent_runtime` / `update_agent_runtime` 호출에 전달합니다. 배포 로그에서 아래 메시지로 모드를 확인할 수 있습니다.
+### 세션 ID 설계
 
-```text
-Session storage: S3 Files access point at /mnt/workspace (VPC mode)
-✓ s3FilesAccessPoint verified: mountPath=/mnt/workspace, arn=arn:aws:s3files:...
-```
+| ID | 값 | 용도 |
+|----|----|------|
+| AgentCore `runtimeSessionId` (헤더) | **사용자별 고정** HMAC-SHA256 → UUIDv5 | S3 마운트 prefix 결정 (`users/{sid}/`) |
+| 애플리케이션 `runtime_session_id` (payload) | task마다 `uuid4()` | Strands session, 모델 캐시 키, 취소 플래그 |
 
-**Agent Runtime IAM** — `create_bedrock_agentcore_policy()`에 S3 Files mount 권한이 조건부로 추가됩니다. `s3files:GetAccessPoint`는 **access point ARN**을 Resource로 지정해야 `update_agent_runtime` 시 `ValidationException`이 발생하지 않습니다. `s3files:ListMountTargets`도 Runtime 생성·갱신 검증에 필요합니다.
+- `workspace_session_id(user_id)`([application/agentcore_runtime.py](./application/agentcore_runtime.py))는 서버 비밀키로 HMAC을 계산하므로 user_id를 알아도 세션 ID를 계산할 수 없습니다.
+- Runtime의 `get_runtime_session_id()`는 payload의 task ID를 우선 사용하고, `get_workspace_session_id()`는 헤더(사용자 ID)를 반환합니다.
 
-```python
-file_system_arn = f"arn:aws:s3files:{region}:{accountId}:file-system/{file_system_id}"
+### 객체 키 규칙
 
-# Client mount/write (file system ARN + access point condition)
-{
-    "Sid": "S3FilesClientAccess",
-    "Effect": "Allow",
-    "Action": ["s3files:ClientMount", "s3files:ClientWrite"],
-    "Resource": file_system_arn,
-    "Condition": {
-        "ArnEquals": {"s3files:AccessPointArn": "{access_point_arn}"}
-    },
-}
-# GetAccessPoint (access point ARN)
-{
-    "Sid": "S3FilesGetAccessPoint",
-    "Effect": "Allow",
-    "Action": ["s3files:GetAccessPoint"],
-    "Resource": "{access_point_arn}",
-}
-# ListMountTargets (file system ARN)
-{
-    "Sid": "S3FilesListMountTargets",
-    "Effect": "Allow",
-    "Action": ["s3files:ListMountTargets"],
-    "Resource": file_system_arn,
-}
-```
+ECS에서 Runtime이 읽어야 하는 파일을 S3 API로 올릴 때는 `session_object_key()`([application/utils.py](./application/utils.py))를 거쳐 `users/{sid}/{user}/...` 형태로 저장합니다(`upload/`, `skills/`, 그리고 Conversation Map `graph/` 미러). Runtime에서는 `/mnt/workspace/{user}/upload/x`가 `users/{sid}/{user}/upload/x` 객체에 대응합니다. CloudFront로 공개되는 `{user}/artifacts/`, `images/`, `docs/`는 버킷 루트에 두며, Runtime은 마운트 파일을 이 키로 `PutObject` 하여 공개합니다. ECS의 `/mnt/app-data`(S3 Files)는 Runtime과 다른 경로입니다.
 
-**S3 Files file system policy** — 루트 `installer.py`의 `_ensure_s3files_file_system_policy()`가 file system에 resource-based policy를 설정합니다. 실행 역할 IAM만으로는 NFS 쓰기가 허용되지 않을 수 있습니다.
+ECS가 소유한 사용자 설정(`settings.json`)은 Runtime이 읽을 수 없으므로 `knowledge_graph_enabled`를 invoke payload로 전달합니다.
 
-```python
-{
-    "Effect": "Allow",
-    "Principal": {
-        "AWS": "arn:aws:iam::{accountId}:role/AmazonBedrockAgentCoreRuntimeRoleFor{project_name}"
-    },
-    "Action": ["s3files:ClientMount", "s3files:ClientWrite"],
-    "Condition": {
-        "StringEquals": {"s3files:AccessPointArn": "{access_point_arn}"}
-    },
-}
-```
+### 파일 링크 (presigned URL)
 
-#### Runtime Agent에서의 사용 (`strands_agent.py`)
+에이전트가 만든 파일은 `upload_file_to_s3`([tools/s3_upload.py](./runtime_agent/strands/tools/s3_upload.py))가 `{user}/artifacts/…`로 `PutObject` 한 뒤 링크를 돌려줍니다.
 
-마운트 경로가 `/mnt/workspace`로 동일하므로 **Runtime Agent 코드는 변경하지 않습니다**. `create_agent()`에서 `FileSessionManager`가 세션별 디렉터리를 S3 Files 위에 기록합니다.
+- 링크는 **presigned GET URL**(최대 12시간)입니다. 이전에는 Runtime 설정에 `sharing_url`이 없으면 AWS S3 콘솔 링크로 폴백했지만, 콘솔 링크는 AWS 로그인이 필요해 사용자가 열 수 없었으므로 더 이상 쓰지 않습니다.
+- `sharing_url`(CloudFront)이 있으면 View 링크는 CloudFront 주소를 그대로 씁니다.
+- 시스템 프롬프트가 에이전트에게 "presigned Download URL을 파일 링크로 제공"하도록 안내합니다. 이미지는 `![alt](Download URL)`로 삽입합니다.
+- 웹 UI([MessageBubble.tsx](./application/web/src/components/MessageBubble.tsx))는 `X-Amz-Signature`가 붙은 링크를 직접 다운로드로 처리합니다.
+- 유효 시간은 Runtime 역할의 임시 자격 증명 수명에 묶여 있어 설정값(12시간)보다 일찍 만료될 수 있습니다.
 
-```python
-# runtime_agent/strands/strands_agent.py
+### IAM 이중 방어
 
-session_manager = FileSessionManager(
-    session_id=get_runtime_session_id(),  # BedrockAgentCoreContext.get_session_id()
-    storage_dir="/mnt/workspace",
-)
+Runtime 실행 역할은 세션 컨텍스트 키 `aws:AgentCoreRuntimeSourceSid`로 접근 범위를 `users/{sid}/`로 제한합니다([runtime_agent/strands/installer.py](./runtime_agent/strands/installer.py)).
 
-agent = Agent(
-    model=model,
-    tools=tools,
-    plugins=[skills_plugin] if skills_plugin else [],
-    conversation_manager=conversation_manager,
-    session_manager=session_manager,
-)
-```
+### 제약과 주의사항
 
-디스크 구조 예시 (`session_id`별 격리):
-
-```text
-/mnt/workspace/
-  session_<runtimeSessionId>/
-    ...  # Strands SDK가 저장하는 messages, agent state
-```
-
-S3 측에는 `s3://{bucket}/agentcore-sessions/` prefix 아래에 동기화됩니다.
-
-#### Managed storage와의 비교 (요약)
-
-| 시나리오 | Managed `sessionStorage` | S3 Files |
-|----------|--------------------------|----------|
-| stop/resume (같은 Version) | 유지 | 유지 |
-| `update_agent_runtime` 후 | **초기화** | **유지** |
-| 14일 미호출 | 초기화 | 고객 관리 (별도 정책) |
-| VPC 필요 | 아니오 | **예** |
-| 세션 격리 | runtimeSessionId별 | `FileSessionManager`의 `session_<id>/` 경로 |
-
-#### 적용·재배포
-
-**전체 배포 (신규·기존 공통)**
-
-```bash
-cd strands-runtime
-python3 installer.py
-```
-
-**Runtime만 S3 Files 모드로 전환** (`application/config.json`에 S3 Files 키가 이미 있을 때)
-
-```bash
-python3 runtime_agent/strands/installer.py
-```
-
-기존 Runtime이 `PUBLIC` + `sessionStorage`로 만들어져 있다면, runtime installer 재실행 시 `update_agent_runtime`으로 S3 Files + VPC 모드로 업데이트됩니다.
-
-#### 주의사항
-
-- S3 Files는 **VPC 모드 전용**입니다. private subnet, mount target AZ 정렬, SG(2049)가 맞지 않으면 invoke 시 HTTP 424(Failed Dependency)가 발생할 수 있습니다.
-- `s3_files_access_point_arn`이 config에 없으면 installer는 **Managed `sessionStorage` + PUBLIC** 으로 fallback합니다.
-- S3 Files는 NFS 기반이므로 S3 API로 즉시 읽어야 하는 downstream에는 동기화 지연(~60초)을 고려해야 합니다. `FileSessionManager`만 사용하는 AgentCore 세션에는 일반적으로 문제 없습니다.
-- access point POSIX UID/GID는 컨테이너 실행 사용자와 일치해야 합니다. 현재 구현은 `uid/gid: 0/0`(root)입니다.
-- 세션 파일은 버킷 루트가 아니라 **`agentcore-sessions/`** prefix 아래에 동기화됩니다. 콘솔에서 prefix로 확인하세요.
-- **트러블슈팅**
-  - S3 bucket이 비어 있고 Runtime이 `PUBLIC` + `sessionStorage`이면 S3 Files 마운트가 적용되지 않은 것입니다. `python3 runtime_agent/strands/installer.py`로 Runtime을 재배포하세요.
-  - `update_agent_runtime` 시 `Ensure the role has s3files:GetAccessPoint` → 실행 역할 IAM에서 `GetAccessPoint` Resource를 access point ARN으로 분리했는지 확인하세요.
-  - `/mnt/workspace`에 `Permission denied` → `_ensure_s3files_file_system_policy()`가 적용됐는지, `s3files:ClientWrite`가 file system policy에 있는지 확인하세요.
+- Mountpoint for Amazon S3 기반이므로 append, in-place 수정, rename, symlink는 지원하지 않습니다. 새 파일 순차 쓰기, 전체 교체, 삭제만 가능합니다.
+- 같은 사용자의 여러 task는 같은 세션(microVM)과 같은 마운트를 공유합니다. 격리 경계는 사용자 단위입니다.
+- 기존 `agentcore-sessions/` 및 `{user}/...` 데이터는 자동으로 `users/{sid}/{user}/...`로 옮겨지지 않습니다. 기존 runtime은 `update_agent_runtime`으로 `s3BucketMount`(platform V2, PUBLIC)로 전환되는 것을 확인했습니다(재배포 시 `verify_session_storage_config`가 `users/{runtimeSessionId}/` → `/mnt/workspace`를 검증). 이전 데이터를 새 prefix로 옮기는 마이그레이션은 제공하지 않습니다.
+- 루트 [installer.py](./installer.py)는 Runtime용 S3 Files를 더 이상 만들지 않습니다. ECS app-data용 S3 Files는 그대로 유지됩니다.
 
 ## RAG
 
@@ -1239,9 +1052,9 @@ owner 스코프와 함께 쓰려면 `andAll`로 조합합니다.
 ```
 
 
-## Knowledge Graph
+## Conversation Map
 
-대화·코퍼스에서 엔티티·관계를 추출해 사용자별 지식 그래프를 만들고, Web UI의 Knowledge Graph 모달에서 탐색합니다. 파이프라인·용어 상세는 [graph/README.md](./graph/README.md)를 참고하세요.
+대화·코퍼스에서 엔티티·관계를 추출해 사용자별 지식 그래프를 만들고, Web UI의 Conversation Map 모달에서 탐색합니다. 파이프라인·용어 상세는 [graph/README.md](./graph/README.md)를 참고하세요.
 
 ### Graph Extraction
 
@@ -1259,129 +1072,6 @@ owner 스코프와 함께 쓰려면 `andAll`로 조합합니다.
 공통 UI: 좌상단 **문서검색**(Enter로 쿼리, 검색창·결과가 하나의 카드), 좌하단 그룹 범례·`Browse all`(빈 캔버스 클릭으로 범례 토글), 우하단 패턴 전환·전체 보기·레이아웃 재정렬.
 
 구현 디스패치: [patterns.py](./graph/lib/patterns.py) (`pattern1` \| `pattern2` \| `pattern3`).
-
-## Wiki
-
-**위키 코퍼스**(`raw` / Sources)를 Sync해 만드는 그래프입니다. 채팅 Knowledge Graph(`.session_storage/{user}/graph/`)와 완전히 분리됩니다. Karpathy의 `/raw` inbox 아이디어를 사용자별 폴더로 구현했으며, 오케스트레이터는 [sync_wiki.py](./graph/sync_wiki.py), 트리거는 Settings → Wiki → **Sync** (`wiki_jobs.py`)입니다.
-
-### Knowledge Graph와의 차이
-
-| | **Knowledge Graph** | **Wiki** |
-|--|---------------------|----------|
-| 원본 | Agent 대화 (DynamoDB task store) | `raw` / Sources / 업로드 문서 |
-| 루트 | `.session_storage/{user}/graph/` | `.session_storage/{user}/wiki/` |
-| 산출 | `out/graph.html` · `graph.json` | `wiki/graphify-out/app-graph.html` · `graph.json` |
-| API | `GET /api/graph`, `POST /api/graph/query` | `GET /api/wiki/graph`, `POST /api/wiki/query` |
-| 갱신 | Settings → **Knowledge** → Sync | Settings → Wiki → **Sync** |
-| 보기 | Settings → Knowledge → **Graph** / 브랜드 클릭 | Settings → Wiki → **Graph** |
-| Agent MCP | **`graph memory`** → `recall_graph_memory` | **`wiki`** → `recall_wiki` |
-
-시각화 패턴(Force Atlas / Neo4j Explore / Holistic View)과 문서검색 UI는 Knowledge Graph와 공통입니다. Wiki 패턴은 `graphify-out/.wiki_graph_pattern`에 저장되며, 패턴 전환 시 **재추출 없이 HTML만** 다시 생성합니다.
-
-### 폴더 위치
-
-| 역할 | 경로 |
-|------|------|
-| Wiki 루트 | `.session_storage/{user}/wiki/` (로그인 사용자별) |
-| Inbox | `{wiki}/raw/` — 넣고 싶은 원본을 모음 |
-| Sources | Settings → Wiki → Configure (최대 3개, `{wiki}/wiki_sources.json`) |
-| 산출물 | `{wiki}/graphify-out/` |
-| 앱용 HTML | `graphify-out/app-graph.html` → `GET /api/wiki/graph` |
-| JSON | `graphify-out/graph.json` |
-
-```text
-application/.session_storage/{user}/wiki/
-├── raw/                   # 논문·노트·PDF·URL 수집본 (inbox)
-├── wiki_sources.json      # Sync Sources · URL · 업로드 이력
-└── graphify-out/
-    ├── converted/         # PDF/Office → markdown 변환본
-    ├── graph.json
-    ├── GRAPH_REPORT.md
-    ├── app-graph.html     # 앱 Wiki Graph UI
-    └── cache/             # SHA256 캐시 (변경된 파일만 재처리)
-```
-
-> Upstream graphify `detect()`는 Source 폴더 옆에 `graphify-out/converted`를 만들 수 있습니다. Wiki Sync는 이를 **해당 사용자의** `{wiki}/graphify-out/converted`로 옮깁니다. Source 옆 `graphify-out`은 Sync 산출물이 아닙니다.
-
-### 생성 과정
-
-```text
-Sources / raw (없으면 Wiki 루트)
-  → detect (증분이면 detect_incremental)
-  → AST 추출 (코드)
-  → 시맨틱 추출 (.md; pdf/txt는 md로 변환 후)
-  → build + cluster
-  → graphify-out/graph.json · GRAPH_REPORT.md
-  → republish → app-graph.html
-  → (strands-work) Runtime용 S3 미러: agentcore-sessions/{user}/wiki/
-```
-
-### 문서 추가 (`raw` · Sources · URL)
-
-Wiki 원본은 **`raw` 입력함(inbox)** 에 모읍니다. Settings → Wiki → **Configure**에서:
-
-- **문서 추가** — 파일 선택 후 저장 시 `{wiki}/raw/`에 복사(동일 파일명이면 overwrite)
-- **Sources** — 로컬 폴더 최대 3개 (`wiki_sources.json`의 `AGENT_WIKI_SOURCES`)
-- **URL** — 추가 즉시 `graphify.ingest`로 `{wiki}/raw`에 저장(Sync가 URL을 다시 fetch하지 않음)
-
-Sync 우선순위: Configure Sources + `raw/`에 파일이 있으면 함께 추출 → 없으면 `raw` → 없으면 Wiki 루트.
-
-| URL 유형 | 동작 |
-|----------|------|
-| 일반 웹페이지 | HTML → `html2text` → `.md` |
-| PDF / 이미지 | 바이너리 다운로드 |
-| tweet / arXiv / YouTube / GitHub 등 | 타입별 분기 |
-
-서버 측 HTTP fetch만 사용합니다(Playwright 없음). http/https만 허용하고 private IP·메타데이터 엔드포인트는 차단합니다.
-
-**지원 파일:** 코드(.py/.ts/…), 문서(.md/.txt/.docx), PDF. 앱 Wiki Sync는 이미지 vision을 skip합니다. 시맨틱 단계는 `.md` 입력이므로 PDF/txt는 Sync 시 `converted/` 마크다운으로 변환합니다.
-
-### Wiki 검색
-
-그래프 HTML 좌상단 `Search entities...`에서 Enter → 관련 노드 + **소스 본문 excerpt**. Wiki는 `POST /api/wiki/query`, Knowledge Graph는 `POST /api/graph/query`이며 둘 다 [graph_query.py](./application/graph_query.py)의 `query_user_graph()`를 사용합니다.
-
-1. **시작 노드** — lexical(label/본문) ∪ 임베딩 hybrid(`hybrid_graph_search: "enable"`일 때 Titan embed)
-2. **순회** — BFS(깊이 3) 또는 DFS(깊이 6), `budget`으로 truncate
-3. **Excerpt** — PDF 등 binary는 `graphify-out/converted/{stem}*.md`를 우선 읽음
-
-### Agent MCP (`wiki`)
-
-채팅에서 Wiki 코퍼스를 검색하려면 Settings → **MCP**에서 **`wiki`** 를 켭니다.
-
-| MCP | 도구 | 대상 | 동일 HTTP API | 구현 |
-|-----|------|------|---------------|------|
-| **`wiki`** | `recall_wiki(question, mode?, budget?)` | `{user}/wiki/graphify-out/graph.json` | `POST /api/wiki/query` | `runtime_agent/strands/mcp_wiki.py` |
-| **`graph memory`** | `recall_graph_memory(...)` | `{user}/graph/out/graph.json` | `POST /api/graph/query` | `mcp_graph_memory.py` |
-
-- `mode`: `"bfs"`(기본) / `"dfs"`, `budget` 기본 2000, 성공 시 excerpt 최대 12개
-- **`wiki`는 MCP에서 직접 선택**합니다. Sync로 `graph.json`이 있어야 검색됩니다
-- AgentCore Runtime은 Sync 후 미러된 `/mnt/workspace/{user}/wiki/`를 읽습니다
-
-등록: `application/mcp.list` · `runtime_agent/strands/mcp.list` + `mcp_config.py` (`"wiki"` → `mcp_server_wiki.py`). `mcp_manager.py`가 `"wiki"`에 `AGENTCORE_USER_ID`를 주입합니다.
-
-### API 요약
-
-| API | 역할 |
-|-----|------|
-| `GET /api/wiki/status` | Sync 상태 |
-| `POST /api/wiki/sync` | 백그라운드 Sync enqueue |
-| `GET /api/wiki/graph` | Wiki Graph HTML |
-| `POST /api/wiki/query` | Wiki 문서검색 |
-| `GET/PUT /api/wiki/sources` | Sources 조회·저장 |
-| `POST /api/wiki/raw` | 문서 업로드 → `raw/` |
-| `POST /api/wiki/urls` | URL ingest |
-| `PATCH /api/wiki/pattern` | 시각화 패턴 |
-
-
-### Schedule
-
-EventBridge Scheduler 기반 예약 실행(`my-schedule`)이 포함되어 있습니다. Skill로 대화방에 job을 등록하면 DynamoDB + Scheduler에 저장되고, 시각에 맞춰 Lambda → ECS가 prompt를 실행한 뒤 같은 대화방에 결과를 저장합니다. Settings → **Schedule List**에서 조회·삭제할 수 있습니다.
-
-배포(기존 스택):
-
-```bash
-python3 installer.py --schedule-only
-```
 
 ## 배포하기
 
@@ -1461,6 +1151,13 @@ python installer.py
 
 ```bash
 python installer.py --skip-docker-build
+```
+
+Runtime 코드(`runtime_agent/strands/`)만 바꾼 경우에는 Runtime만 다시 빌드·배포할 수 있습니다. `update_agent_runtime`이 `s3BucketMount` 설정까지 함께 적용합니다.
+
+```bash
+cd runtime_agent/strands
+python3 installer.py
 ```
 
 8. 설치가 완료되면 CloudFront로 접속하여 동작을 확인합니다. Agent를 선택한 후에 적절한 MCP tool을 선택하여 원하는 작업을 수행합니다.
@@ -1740,7 +1437,7 @@ Web UI는 uvicorn `--no-server-header`로 기동하고, CloudFront custom Respon
 1. **역할 분리** — 배포자(installer 실행 IAM)와 런타임(ECS / AgentCore / KB) 권한을 분리하고, 런타임만 앱이 실제로 호출하는 API로 한정합니다.
 2. **최소 Action** — `bedrock:*`, `s3:*`, `ec2:*` 같은 서비스 와일드카드를 쓰지 않고, Invoke·Retrieve·Get/Put 등 필요한 Action만 허용합니다.
 3. **Resource 스코프** — `Resource: "*"` 대신 프로젝트 S3 버킷, Knowledge Base, Runtime/Gateway ARN, AOSS `collection/*`, Tavily secret 등 **이 배포의 리소스**로 한정합니다.
-4. **조건·Trust 축소** — Gateway·**AgentCore Runtime**은 `SourceAccount`/`SourceArn`, S3 Files는 Access Point ARN condition, ECS Task trust는 `ecs-tasks.amazonaws.com`만 허용합니다. AgentCore Runtime trust는 **account root를 포함하지 않습니다**.
+4. **조건·Trust 축소** — Gateway·**AgentCore Runtime**은 `SourceAccount`/`SourceArn`, Runtime의 S3 마운트는 `aws:AgentCoreRuntimeSourceSid` 조건(`users/{sid}/`만), ECS app-data S3 Files는 Access Point ARN condition, ECS Task trust는 `ecs-tasks.amazonaws.com`만 허용합니다. AgentCore Runtime trust는 **account root를 포함하지 않습니다**.
 5. **죽은 권한 제거** — 미사용 역할(`create_agent_role`)과 CE/Lambda 등 코드에서 쓰지 않는 정책을 제거합니다.
 
 installer가 만드는 **런타임 역할** 요약:
@@ -1751,7 +1448,8 @@ installer가 만드는 **런타임 역할** 요약:
 | Knowledge Base Role | `bedrock:InvokeModel`(+inference profile), 프로젝트 S3 Get/List, `aoss:APIAccessAll`을 `collection/*`로 한정 |
 | AgentCore Runtime Role (`AmazonBedrockAgentCoreRuntimePolicyFor…`) | Trust: `bedrock-agentcore` + `SourceAccount`/`SourceArn`(프로젝트 runtime). 권한: 프로젝트 runtime ARN, Tavily secret만, 프로젝트 S3, Gateway/workload-identity, VPC ENI·ECR·로그 |
 | Websearch Gateway Role | `SourceAccount`/`SourceArn` 조건 유지 |
-| S3 Files 정책 | Access Point ARN condition 유지 |
+| Runtime S3 마운트 정책 (`SessionMountList`/`SessionMountObjects`) | `aws:AgentCoreRuntimeSourceSid`로 `users/{sid}/`만 허용. 대화 이력(`.strands-sessions/`)도 이 범위 안 |
+| ECS app-data S3 Files 정책 | Access Point ARN condition 유지 |
 
 ### OpenSearch Serverless (AOSS)
 
@@ -1982,7 +1680,7 @@ Observability 다음 단계로 [evaluation.py](./runtime_agent/strands/evaluatio
 Online evaluation은 같은 `session.id`(대개 AgentCore `runtimeSessionId`)의 span을 모은 뒤, **마지막 활동 이후 N분 유휴**하면 세션이 끝난 것으로 보고 평가합니다.
 
 - 기본(서비스): 15분 → 이 프로젝트는 **5분**으로 설정
-- 태스크별 `runtimeSessionId`로 Strands 세션이 격리되며, 동일 태스크 내 턴이 한 세션에 쌓임
+- AgentCore `runtimeSessionId` 헤더가 이제 **사용자별 고정 값**이라, span의 `session.id`가 이 값을 따른다면 같은 사용자의 여러 태스크가 한 평가 세션으로 묶일 수 있습니다. 태스크별 대화 격리는 payload의 `runtime_session_id`가 담당합니다.
 - timeout이 길면 세션 span이 [한도](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/bedrock-agentcore-limits.html)(**1000 spans / 15 MB**)를 넘어 `ValidationException`이 납니다
 
 에이전트 대화 세션을 끊는 설정이 아니라, **평가용 세션 경계를 나누는 타이머**입니다. 값은 `evaluation.py`의 `DEFAULT_SESSION_TIMEOUT_MINUTES`에서 바꾸며, installer 재실행 시 기존 config를 `update_online_evaluation_config`로 갱신합니다.

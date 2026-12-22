@@ -76,13 +76,10 @@ export function collectClipboardImages(clipboardData: DataTransfer | null): File
 
 interface UseFileUploadOptions {
   disabled?: boolean;
-  /** UI model name passed to Wiki Sync after raw upload. */
-  syncModel?: string;
 }
 
 export function useFileUpload({
   disabled = false,
-  syncModel,
 }: UseFileUploadOptions = {}) {
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -224,28 +221,6 @@ export function useFileUpload({
     [disabled],
   );
 
-  const uploadWikiFiles = useCallback(
-    async (files: File[], onComplete?: (message: string) => void) => {
-      if (files.length === 0 || disabled || uploadingRef.current) return;
-      setUploading(true);
-      setUploadError(null);
-      try {
-        const result = await fileUploadService.uploadToWiki(files, syncModel);
-        onComplete?.(result.message);
-      } catch (err) {
-        console.error("Wiki document upload failed", err);
-        const detail = err instanceof Error ? err.message : "";
-        setUploadError(
-          detail
-            ? detail.replace(/^Wiki upload failed:\s*/i, "")
-            : "Wiki 업로드에 실패했습니다. 다시 시도해 주세요.",
-        );
-      } finally {
-        setUploading(false);
-      }
-    },
-    [disabled, syncModel],
-  );
 
   const removeAttachment = useCallback((url: string) => {
     setAttachments((prev) => {
@@ -335,7 +310,6 @@ export function useFileUpload({
     uploadImageFiles,
     loadWorkspaceFiles,
     uploadRagFiles,
-    uploadWikiFiles,
     removeAttachment,
     removeLoadedFile,
     clearAttachments,

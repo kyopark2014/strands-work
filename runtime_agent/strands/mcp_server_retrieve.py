@@ -35,7 +35,7 @@ try:
         instructions=(
             "You are a helpful assistant. "
             "You search the user's knowledge base with RAG. "
-            "Use this for information lookup alongside web/wiki search when relevant. "
+            "Use this for information lookup alongside web search when relevant. "
             "Results are scoped to the current user's uploaded documents only."
         ),
     )
@@ -51,7 +51,7 @@ except Exception as e:
 def retrieve(keyword: str) -> str:
     """
     Search the user's knowledge base (RAG) for relevant documents.
-    Use together with web/wiki search when looking up information the user may have stored.
+    Use together with web search when looking up information the user may have stored.
     Only returns documents owned by the current user (metadata owner filter).
     keyword: the search query / keyword to look up
     return: matching document excerpts from the knowledge base

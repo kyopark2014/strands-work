@@ -102,8 +102,8 @@ BASE_SYSTEM_PROMPT = (
     "결과 파일은 파일명만으로 저장·참조한다 (예: report.docx, chart.png). "
     "application/artifacts/ 같은 경로는 자동으로 artifacts/로 매핑된다. "
     "skill 스크립트는 $WORKING_DIR/skills/... 절대 경로로 호출한다.\n"
-    "6. 있으면 upload_file_to_s3로 업로드하여 URL을 제공한다 "
-    "(.md/.json/.csv는 View URL, 직접 저장은 Download URL)\n"
+    "6. 파일이 있으면 upload_file_to_s3로 업로드하고, 결과의 presigned Download URL을 "
+    "파일 링크로 제공한다 (S3 콘솔 링크는 사용하지 않는다)\n"
     "7. 최종 결과를 사용자에게 전달한다\n"
 )
 
@@ -409,8 +409,23 @@ def update_tools(strands_tools: list, mcp_servers: list):
     return tools
 
 
+def get_workspace_session_id() -> str:
+    """AgentCore session header = per-user workspace (scopes the s3BucketMount prefix)."""
+    return (BedrockAgentCoreContext.get_session_id() or "").strip()
+
+
 def get_runtime_session_id() -> str:
-    runtime_session_id = BedrockAgentCoreContext.get_session_id()
+    """Per-task conversation id.
+
+    The AgentCore header is now one fixed id per user (it scopes the S3 mount), so
+    task isolation (Strands session, model cache key, cancel flag) uses the
+    ``runtime_session_id`` the ECS app sends in the payload. Falls back to the
+    header when the payload carries none (e.g. direct invokes).
+    """
+    task_session_id = (os.environ.get("RUNTIME_SESSION_ID") or "").strip()
+    if task_session_id:
+        return task_session_id
+    runtime_session_id = get_workspace_session_id()
     if not runtime_session_id:
         logger.warning("runtimeSessionId not found in request context; using 'default-session'")
         runtime_session_id = "default-session"
@@ -469,6 +484,36 @@ def append_tool_guidance_to_prompt(
     return system_prompt + "\n" + "\n".join(extras)
 
 
+# Conversation history. /mnt/workspace is a Mountpoint-for-S3 mount, which cannot
+# rename / append in place, so Strands' FileSessionManager (atomic ``os.replace``)
+# does not work there. History goes through the S3 API instead, under the same
+# per-user prefix the mount exposes (``users/{sid}/.strands-sessions/``). The
+# Runtime role's session-scoped IAM grant already covers that prefix.
+SESSION_HISTORY_SUBDIR = ".strands-sessions"
+LOCAL_SESSION_HISTORY_DIR = os.environ.get("STRANDS_SESSION_DIR", "/tmp/strands-sessions")
+
+
+def create_session_manager(task_session_id: str):
+    """S3-backed Strands session manager scoped to the caller's workspace prefix."""
+    workspace_sid = get_workspace_session_id()
+    bucket = (utils.get_s3_bucket() or "").strip()
+    if workspace_sid and bucket:
+        from strands.session.s3_session_manager import S3SessionManager
+
+        prefix = f"users/{workspace_sid}/{SESSION_HISTORY_SUBDIR}"
+        logger.info(f"session history: s3://{bucket}/{prefix}/ (session={task_session_id})")
+        return S3SessionManager(
+            session_id=task_session_id,
+            bucket=bucket,
+            prefix=prefix,
+            region_name=utils.get_aws_region(),
+        )
+    logger.warning("workspace session id / bucket missing; session history on local disk")
+    return FileSessionManager(
+        session_id=task_session_id, storage_dir=LOCAL_SESSION_HISTORY_DIR
+    )
+
+
 def create_agent(strands_tools: list[str], mcp_servers: list[str], skill_list: list[str]):
     """Create Agent with Strands AgentSkills plugin for selected skills."""
     init_mcp_clients(mcp_servers)
@@ -486,10 +531,7 @@ def create_agent(strands_tools: list[str], mcp_servers: list[str], skill_list: l
         if skills_sources:
             skills_plugin = AgentSkills(skills=skills_sources)
 
-    session_manager = FileSessionManager(
-        session_id=get_runtime_session_id(),
-        storage_dir="/mnt/workspace",
-    )
+    session_manager = create_session_manager(get_runtime_session_id())
 
     system_prompt = append_tool_guidance_to_prompt(
         BASE_SYSTEM_PROMPT, mcp_servers, skill_list=skill_list

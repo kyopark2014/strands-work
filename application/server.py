@@ -9,7 +9,6 @@ from fastapi.staticfiles import StaticFiles
 
 from application.api.routes_auth import router as auth_router
 from application.api.routes_graph import router as graph_router
-from application.api.routes_wiki import router as wiki_router
 from application.api.routes_schedules import router as schedules_router
 from application.api.routes_mcp_apps import router as mcp_apps_router
 from application.api.routes_config import router as config_router
@@ -72,7 +71,6 @@ app.add_middleware(SecurityHeadersMiddleware)
 
 app.include_router(auth_router)
 app.include_router(graph_router)
-app.include_router(wiki_router)
 app.include_router(schedules_router)
 app.include_router(mcp_apps_router)
 app.include_router(config_router)

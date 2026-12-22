@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 
 def _s3_connect_src_hosts() -> str:
-    """Allow browser→S3 presigned PUT/GET used by Load-files / Wiki / RAG uploads.
+    """Allow browser→S3 presigned PUT/GET used by Load-files / RAG uploads.
 
     Without these, CSP blocks ``fetch(presignedUrl)`` as ``Failed to fetch``.
     Host wildcards only match one DNS label, so regional path-style and
@@ -55,9 +55,9 @@ def _s3_connect_src_hosts() -> str:
 _MCP_APPS_STATIC_HOSTS = "https://esm.sh"
 _MCP_APPS_CONNECT_HOSTS = "https://esm.sh blob:"
 
-# frame-src includes 'self' so Knowledge/Wiki Graph modals can iframe HTML
+# frame-src includes 'self' so Conversation Map modals can iframe HTML
 # (without 'self' the graph iframe is blank).
-# connect-src includes S3 so Load-files / Wiki / RAG can PUT directly to presigned URLs.
+# connect-src includes S3 so Load-files / RAG can PUT directly to presigned URLs.
 # script-src needs 'unsafe-inline' so MCP Apps srcdoc widgets can run.
 # worker-src blob: is required for Excalidraw (and similar) canvas workers.
 _CONTENT_SECURITY_POLICY = (
@@ -121,10 +121,10 @@ def _viewer_is_https(scope: Scope) -> bool:
 
 
 def _is_graph_html(scope: Scope) -> bool:
-    """Exact Knowledge/Wiki graph HTML (not /status|/query|/rebuild)."""
+    """Exact Knowledge graph HTML (not /status|/query|/rebuild)."""
     path = scope.get("path") or "/"
     path = path.rstrip("/") or "/"
-    return path in {"/api/graph", "/api/wiki/graph"}
+    return path in {"/api/graph"}
 
 
 def _header_names(headers: list[tuple[bytes, bytes]]) -> set[bytes]:

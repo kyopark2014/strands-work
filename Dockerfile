@@ -37,7 +37,7 @@ COPY --from=frontend /web/dist /app/application/web/dist
 # if dist/ was missing from the build context.
 RUN python3 /app/application/mcp_app_views/build.py
 
-# Knowledge-graph + Wiki sync deps (import name: graphify ← PyPI graphifyy)
+# Knowledge-graph deps (import name: graphify ← PyPI graphifyy)
 RUN pip install --no-cache-dir -r /app/graph/requirements.txt
 
 RUN chmod +x /app/docker-entrypoint.sh \

@@ -288,20 +288,6 @@ def load_config(mcp_type):
             }
         }
 
-    elif mcp_type == "wiki":
-        return {
-            "mcpServers": {
-                "wiki": {
-                    "command": "python",
-                    "args": [f"{workingDir}/mcp_server_wiki.py"],
-                    "env": {
-                        "PYTHONPATH": workingDir,
-                        # AGENTCORE_USER_ID is injected at runtime in init_mcp_clients()
-                    },
-                }
-            }
-        }
-
     elif mcp_type == "pubmed":
         return {
             "mcpServers": {

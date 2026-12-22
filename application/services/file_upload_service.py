@@ -114,7 +114,7 @@ def sanitize_load_filename(filename: str) -> str:
 
 
 def workspace_upload_path(user_id: str | None, file_name: str) -> str:
-    """Runtime path mapped from agentcore-sessions/{user}/upload/{file}."""
+    """Runtime path mapped from users/{sid}/{user}/upload/{file}."""
     segment = utils.sanitize_user_path_segment(user_id) or "default"
     safe_name = utils.nfc_filename(file_name, default="upload.bin")
     return f"{WORKSPACE_MOUNT_PATH}/{segment}/{UPLOAD_SUBDIR}/{safe_name}"
@@ -288,13 +288,13 @@ def upload_load_file(
     file_name: str,
     user_id: str | None = None,
 ) -> dict[str, Any]:
-    """Upload a Load-files attachment under agentcore-sessions/{user}/upload/.
+    """Upload a Load-files attachment under users/{sid}/{user}/upload/.
 
-    AgentCore Runtime mounts that prefix at /mnt/workspace, so the agent receives
+    AgentCore Runtime mounts ``users/{sid}/`` at /mnt/workspace, so the agent receives
     ``/mnt/workspace/{user}/upload/{file_name}``.
 
     When ``/mnt/workspace`` is mounted in this process, waits until the object is
-    visible there before returning (S3 Files eventual consistency).
+    visible there before returning (this process only mounts it when running on the runtime).
 
     Prefer :func:`create_load_file_presign` + browser PUT for large files so the
     request body does not traverse ECS/ALB.

@@ -167,7 +167,21 @@ def is_shareable_s3_key(key: str) -> bool:
 
 
 def workspace_mount_object_key(full_path: str) -> str | None:
-    """S3 key when ``full_path`` is already an object on the workspace mount."""
+    """CloudFront-servable key for a file on the workspace mount, if it is one.
+
+    ``/mnt/workspace`` is ``users/{sid}/`` (AgentCore s3BucketMount), so a file
+    written there is NOT yet at the bucket-root key CloudFront serves. This
+    returns the *public* key (``{user}/artifacts/...``) the file must be copied
+    to with PutObject; callers always upload (never trust the mount for sharing).
+    """
+    rel = workspace_relative_path(full_path)
+    if not rel or ".." in rel.split("/"):
+        return None
+    return rel
+
+
+def workspace_relative_path(full_path: str) -> str | None:
+    """Path of ``full_path`` relative to /mnt/workspace, or None if outside it."""
     if not full_path or not os.path.isdir(_WORKSPACE_MOUNT):
         return None
     real = os.path.realpath(full_path)
@@ -280,7 +294,7 @@ def build_s3_key(filepath: str, *, content_type: str = "") -> str:
     ``/images/*``, ``/docs/*``, legacy ``/artifacts/*``, and ``/*/artifacts/*``.
 
     Workspace artifacts stay at ``{user}/artifacts/{relative}``. Callers that
-    already wrote the file on the S3 Files mount must not upload a second copy.
+    wrote the file on the workspace mount still need PutObject to the public key.
     """
     normalized = os.path.normpath(filepath.replace("\\", "/")).lstrip("/")
     # Drop leading ../ segments after normpath of relative inputs.
@@ -378,25 +392,24 @@ def upload_file_to_s3(filepath: str) -> str:
         region = utils.get_aws_region()
         lines = ["Upload complete."]
         sharing_url = utils.get_sharing_url()
+        # Presigned GET works with or without CloudFront, and never points at the
+        # AWS console (which needs an IAM login the end user does not have).
+        download_url = _presigned_get_url_for_key(s3_key)
         if sharing_url:
             lines.append(f"View: {sharing_url}/{url_parse.quote(s3_key)}")
-        else:
-            lines.append(
-                "View: "
-                f"{s3_uri_to_console_url(f's3://{s3_bucket}/{s3_key}', region)}"
-            )
-        download_url = _presigned_get_url_for_key(s3_key)
+        elif download_url:
+            lines.append(f"View: {download_url}")
         if download_url:
             lines.append(
                 f"Download (expires in {_ARTIFACT_PRESIGN_GET_EXPIRES}s): {download_url}"
             )
+        if not sharing_url and not download_url:
+            lines.append(f"Uploaded to s3://{s3_bucket}/{s3_key} (no shareable URL could be created).")
         lines.append(
-            "For .md/.json/.csv prefer the View URL in the reply "
-            "(in-app viewer). "
-            "For images shown in chat (.png/.jpg/.gif/.webp), embed the "
-            "Download URL in markdown: ![alt](Download URL). "
-            "Do not put the View URL or a local artifacts/ path in an image. "
-            "Use Download for direct file save as well."
+            "Give the user the presigned Download URL as the file link. "
+            "For images shown in chat (.png/.jpg/.gif/.webp), embed it in markdown: "
+            "![alt](Download URL). Do not put a local artifacts/ path or an S3 console "
+            "link in the reply."
         )
         return "\n".join(lines)
 

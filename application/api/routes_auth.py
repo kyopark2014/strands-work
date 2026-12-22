@@ -172,10 +172,10 @@ def _kick_graph_job(user_id: str, *, force: bool = False) -> None:
     """Fire-and-forget background graph extract.
 
     When force=False, respects fingerprint/cooldown/running lock.
-    When force=True (e.g. Knowledge Graph toggled on), bypass those skips.
+    When force=True (e.g. Conversation Map toggled on), bypass those skips.
     """
     if not utils.is_knowledge_graph_enabled(user_id):
-        logger.info("Knowledge Graph disabled for %s — skip extract", user_id)
+        logger.info("Conversation Map disabled for %s — skip extract", user_id)
         return
     try:
         from application.graph_jobs import ensure_graph_job
@@ -217,7 +217,6 @@ def login(body: LoginRequest, request: Request, response: Response) -> SessionRe
 
     try:
         utils.ensure_user_graph_dir(user_id)
-        utils.ensure_user_wiki_dir(user_id)
     except Exception:
         logger.exception("Failed to ensure graph dir for %s", user_id)
     _kick_graph_job(user_id)
@@ -240,7 +239,6 @@ def get_session(request: Request, response: Response) -> SessionResponse | None:
     utils.ensure_user_skills_list(user_id)
     try:
         utils.ensure_user_graph_dir(user_id)
-        utils.ensure_user_wiki_dir(user_id)
     except Exception:
         logger.exception("Failed to ensure graph dir for %s", user_id)
     # Session restore (e.g. after server restart): start extract when fingerprint
@@ -263,7 +261,7 @@ def get_session(request: Request, response: Response) -> SessionResponse | None:
 def patch_session_settings(
     body: SessionSettingsPatch, request: Request
 ) -> SessionResponse:
-    """Update per-user feature settings (e.g. Knowledge Graph toggle)."""
+    """Update per-user feature settings (e.g. Conversation Map toggle)."""
     user_id = require_user_id(request)
     updates: dict[str, object] = {}
     if body.knowledge_graph_enabled is not None:
@@ -273,7 +271,7 @@ def patch_session_settings(
     prev_pattern = utils.get_graph_pattern(user_id)
     if updates:
         utils.save_user_settings(user_id, **updates)
-    # Turning Knowledge Graph on force-runs extract (bypass unchanged/cooldown skips).
+    # Turning Conversation Map on force-runs extract (bypass unchanged/cooldown skips).
     if updates.get("knowledge_graph_enabled") is True:
         _kick_graph_job(user_id, force=True)
     new_pattern = updates.get("graph_pattern")

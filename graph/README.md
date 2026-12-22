@@ -8,7 +8,7 @@ Agent 채팅 DB(`tasks.db`)를 **Graphify 스타일 지식 그래프**로 만들
 
 ---
 
-## Agent UI에서 Knowledge Graph 보기
+## Agent UI에서 Conversation Map 보기
 
 사이드바 상단 브랜드 **Agentic work (user)** 를 클릭하면, 로그인한 사용자의 knowledge graph가 앱 내 팝업으로 열립니다.
 
@@ -92,21 +92,6 @@ flowchart TB
 | 3. 사용자별 HTML | `publish_out.py` | 없음 (클러스터 + rich UI) |
 
 
-### Wiki Sync (앱 Settings → Wiki → Sync)
-
-에이전트 스킬이 아니라 **이 폴더의 고정 파이프라인**입니다 (`wiki_jobs`가 subprocess로 실행).
-
-| 스크립트 | 역할 |
-|----------|------|
-| `sync_wiki.py` | detect → AST → 시맨틱 → cluster → `app-graph.html` |
-| `pdf2text.py` | PDF→텍스트 (pdfplumber/pypdf 또는 Foundation Model Parser) |
-
-```bash
-cd strands-work
-python graph/sync_wiki.py --user ksdyb
-python graph/sync_wiki.py --user ksdyb --full
-```
-
 한 번에:
 
 ```bash
@@ -188,7 +173,7 @@ strands-runtime/graph/
 
 `out/graph_{user}.html` — 헤더·통계·그룹 필터·검색·노드 상세(출처·관계)·엣지 라벨 (INFERRED 점선).
 
-앱에서는 위 **Agent UI에서 Knowledge Graph 보기** 경로로 같은 파일을 엽니다.
+앱에서는 위 **Agent UI에서 Conversation Map 보기** 경로로 같은 파일을 엽니다.
 
 ---
 
