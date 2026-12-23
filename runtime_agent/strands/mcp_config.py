@@ -69,14 +69,14 @@ def get_agentcore_gateway_mcp_url(gateway_name: str, gateway_region: str) -> str
         logger.info(f"Using configured AgentCore gateway URL for {gateway_name}")
         return configured_url.rstrip("/")
 
-    # Resolve by name: project gateway is usually `{projectName}`, not "managed-agent".
+    # Resolve by name: project gateway is usually `{projectName}`, not "agent-gateway".
     names_to_try = []
     for candidate in (
         gateway_name,
         config.get("agentcore_websearch_gateway_name"),
         config.get("projectName"),
         projectName,
-        "managed-agent",
+        "agent-gateway",
     ):
         if candidate and candidate not in names_to_try:
             names_to_try.append(str(candidate))
@@ -229,7 +229,7 @@ def load_config(mcp_type):
             config.get("agentcore_websearch_gateway_name")
             or config.get("projectName")
             or projectName
-            or "managed-agent"
+            or "agent-gateway"
         )
         gateway_url = get_agentcore_gateway_mcp_url(gateway_name, gateway_region)
         if not gateway_url:
@@ -240,7 +240,7 @@ def load_config(mcp_type):
             return {}
         return {
             "mcpServers": {
-                "managed-agent": {
+                "agent-gateway": {
                     "type": "streamable_http",
                     "url": gateway_url,
                     "auth_type": "aws_sigv4",
