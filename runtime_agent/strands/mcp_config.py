@@ -112,8 +112,8 @@ def get_agentcore_gateway_mcp_url(gateway_name: str, gateway_region: str) -> str
 def load_config(mcp_type):
     if mcp_type == "knowledge base":
         mcp_type = "kb-retriever"
-    elif mcp_type == "aws documentation":
-        mcp_type = "aws_documentation"    
+    elif mcp_type == "aws-document":
+        mcp_type = "aws_documentation"
     elif mcp_type == "trade info":
         mcp_type = "trade_info"
     elif mcp_type == "weather":

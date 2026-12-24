@@ -51,7 +51,7 @@ flowchart TB
   end
 
   subgraph MCPServers["Embedded MCP (mcp_server_*.py)"]
-    MCPsrv["tavily · knowledge base · aws documentation · trade info · web_fetch"]
+    MCPsrv["tavily · knowledge base · aws-document · trade info · web_fetch"]
   end
 
   subgraph LLM["Amazon Bedrock"]
@@ -318,7 +318,7 @@ MCP 서버는 [`mcp_config.py`](./mcp_config.py)와 [`mcp.list`](./mcp.list)로 
 |-----|------|
 | tavily | Tavily를 이용한 인터넷 검색 |
 | knowledge base | Bedrock Knowledge Base RAG (IAM 인증) |
-| aws documentation | AWS 공식 문서 검색 |
+| aws-document | AWS 공식 문서 검색 |
 | trade info | 무역 정보 조회 |
 | web_fetch | Playwright 기반 URL 문서 fetch |
 
