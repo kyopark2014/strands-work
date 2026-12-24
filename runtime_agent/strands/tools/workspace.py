@@ -40,10 +40,25 @@ def get_user_artifacts_dir(user_id: str | None) -> str:
     return os.path.join(SESSION_STORAGE_DIR, segment, "artifacts")
 
 
+# Directories already created in this process. The workspace is an S3 Files mount, so each
+# makedirs costs ~0.2-0.5s even when the directory exists; several callers prepare the same
+# paths per request, so only the first call touches the filesystem.
+_ensured_dirs: set[str] = set()
+
+
+def _ensure_dir_once(path: str) -> bool:
+    """Create ``path`` unless it was already ensured. Returns True when it did the work."""
+    if path in _ensured_dirs:
+        return False  # no stat either: on the mount any filesystem call is a round trip
+    os.makedirs(path, exist_ok=True)
+    _ensured_dirs.add(path)
+    return True
+
+
 def ensure_user_artifacts_dir(user_id: str | None) -> str:
     """Create {SESSION_STORAGE_DIR}/{user_id}/artifacts if needed and return it."""
     artifacts_dir = get_user_artifacts_dir(user_id)
-    os.makedirs(artifacts_dir, exist_ok=True)
+    _ensure_dir_once(artifacts_dir)
     return artifacts_dir
 
 
@@ -56,8 +71,8 @@ def get_user_skills_dir(user_id: str | None) -> str:
 def ensure_user_skills_dir(user_id: str | None) -> str:
     """Create {SESSION_STORAGE_DIR}/{user_id}/skills if needed and return it."""
     skills_dir = get_user_skills_dir(user_id)
-    os.makedirs(skills_dir, exist_ok=True)
-    logger.info("user skills dir ready: %s", skills_dir)
+    if _ensure_dir_once(skills_dir):
+        logger.info("user skills dir ready: %s", skills_dir)
     return skills_dir
 
 
