@@ -494,12 +494,12 @@ def init_mcp_clients(mcp_servers: list):
             # UI may send "knowledge base"; load_config maps it to server_key "kb-retriever".
             if name in (
                 "memory",
-                "graph memory",
+                "conversation-map",
                 "kb-retriever",
                 "knowledge base",
             ) or server_key in (
                 "memory",
-                "graph memory",
+                "conversation-map",
                 "kb-retriever",
             ):
                 env["AGENTCORE_USER_ID"] = chat.user_id if chat.user_id else "default"

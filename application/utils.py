@@ -112,7 +112,7 @@ def sync_user_graph_to_runtime_storage(user_id: str | None) -> dict[str, int]:
     """Mirror ``{user}/graph/`` onto the user's runtime mount via the S3 API.
 
     ECS writes the Conversation Map under ``/mnt/app-data/{user}/graph``. The
-    runtime only mounts ``users/{sid}/``, so ``recall_graph_memory`` would see no
+    runtime only mounts ``users/{sid}/``, so ``recall_conversation_map`` would see no
     graph unless it is copied to ``users/{sid}/{user}/graph/``.
     """
     segment = sanitize_user_path_segment(user_id)
