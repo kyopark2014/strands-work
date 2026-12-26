@@ -2,8 +2,7 @@
   "MCP": [
     "web_fetch",
     "websearch",
-    "aws-document",
-    "memory"
+    "aws-document"
   ],
   "SKILL": [
     "diagram-style",

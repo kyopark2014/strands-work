@@ -83,6 +83,13 @@ config = utils.load_config()
 s3_bucket = config.get("s3_bucket")
 sharing_url = config.get("sharing_url")
 
+# Injected only when the Settings Memory toggle is on (see append_tool_guidance_to_prompt).
+MEMORY_RECALL_GUIDANCE = (
+    "## Memory\n"
+    "답변 전에 개인 맥락이 필요하면 recall_memory(action=\"retrieve\", query=<사용자 질문>)를 "
+    "1회 이상 호출하세요. 추측하지 말고 Memory에서 먼저 확인합니다.\n"
+)
+
 DEFAULT_CONVERSATION_WINDOW_SIZE = 50
 ELLIPSIS_LEN = 3  # len("...")
 
@@ -91,20 +98,18 @@ BASE_SYSTEM_PROMPT = (
     "상황에 맞는 구체적인 세부 정보를 충분히 제공합니다.\n"
     "모르는 질문을 받으면 솔직히 모른다고 말합니다.\n"
     "한국어로 답변하세요.\n"
-    "답변 전에 개인 맥락이 필요하면 recall_memory(action=\"retrieve\", query=<사용자 질문>)를 "
-    "1회 이상 호출하세요. 추측하지 말고 Memory에서 먼저 확인합니다.\n\n"
+    "\n"
     "## Agent Workflow\n"
     "1. 사용자 입력을 받는다\n"
-    "2. 개인 정보·선호·이전 맥락이 필요하면 recall_memory로 Memory를 조회한다\n"
-    "3. 요청에 맞는 skill이 있으면 skills 도구로 해당 skill의 상세 지침을 로드한다\n"
-    "4. skill 지침에 따라 file_read, file_write, execute_code, bash 등의 도구를 사용하여 작업을 수행한다\n"
-    "5. file_write / file_read / execute_code / bash의 작업 디렉터리는 artifacts/이다. "
+    "2. 요청에 맞는 skill이 있으면 skills 도구로 해당 skill의 상세 지침을 로드한다\n"
+    "3. skill 지침에 따라 file_read, file_write, execute_code, bash 등의 도구를 사용하여 작업을 수행한다\n"
+    "4. file_write / file_read / execute_code / bash의 작업 디렉터리는 artifacts/이다. "
     "결과 파일은 파일명만으로 저장·참조한다 (예: report.docx, chart.png). "
     "application/artifacts/ 같은 경로는 자동으로 artifacts/로 매핑된다. "
     "skill 스크립트는 $WORKING_DIR/skills/... 절대 경로로 호출한다.\n"
-    "6. 파일이 있으면 upload_file_to_s3로 업로드하고, 결과의 presigned Download URL을 "
+    "5. 파일이 있으면 upload_file_to_s3로 업로드하고, 결과의 presigned Download URL을 "
     "파일 링크로 제공한다 (S3 콘솔 링크는 사용하지 않는다)\n"
-    "7. 최종 결과를 사용자에게 전달한다\n"
+    "6. 최종 결과를 사용자에게 전달한다\n"
 )
 
 
@@ -292,6 +297,10 @@ def update_tools(strands_tools: list, mcp_servers: list):
 
     # builtin tools
     tools = get_builtin_tools()
+    if chat.memory_enabled:
+        from tools.memory_recall import recall_memory
+
+        tools = tools + [recall_memory]
     # O(1) membership checks instead of scanning the tools list on every add.
     known_names = {_tool_name(t) for t in tools}
 
@@ -442,6 +451,8 @@ def append_tool_guidance_to_prompt(
     Add new guidance rules here as MCP servers are introduced.
     """
     extras: list[str] = []
+    if chat.memory_enabled:
+        extras.append(MEMORY_RECALL_GUIDANCE)
     selected_skills = {str(name).lower() for name in (skill_list or []) if name}
     if "diagram-style" in selected_skills:
         extras.append(DIAGRAM_STYLE_GUIDANCE)
@@ -569,6 +580,7 @@ selected_session_id = None
 selected_guardrail_enabled = None
 selected_model_name = None
 selected_user_id = None
+selected_memory_enabled = None
 selected_notion_authed = False
 
 
@@ -731,6 +743,7 @@ def _agent_configuration_changed(
         or selected_guardrail_enabled != chat.guardrail_enabled
         or selected_model_name != chat.model_name
         or selected_user_id != chat.user_id
+        or selected_memory_enabled != chat.memory_enabled
         or agent is None
     )
 
@@ -744,7 +757,7 @@ def _refresh_agent_if_needed(
 ) -> None:
     global agent, selected_strands_tools, selected_mcp_servers, selected_skill_list
     global selected_skill_mode, selected_session_id, selected_guardrail_enabled
-    global selected_model_name, selected_user_id
+    global selected_model_name, selected_user_id, selected_memory_enabled
 
     if not _agent_configuration_changed(
         strands_tools, mcp_servers, skill_list, current_skill_mode, current_session_id
@@ -759,6 +772,7 @@ def _refresh_agent_if_needed(
     selected_guardrail_enabled = chat.guardrail_enabled
     selected_model_name = chat.model_name
     selected_user_id = chat.user_id
+    selected_memory_enabled = chat.memory_enabled
 
     mcp_manager.stop_agent_clients()
     agent = create_agent(strands_tools, mcp_servers, skill_list)

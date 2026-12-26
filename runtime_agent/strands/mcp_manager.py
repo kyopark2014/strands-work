@@ -493,12 +493,10 @@ def init_mcp_clients(mcp_servers: list):
             env = dict(server_config.get("env") or {})
             # UI may send "knowledge base"; load_config maps it to server_key "kb-retriever".
             if name in (
-                "memory",
                 "conversation-map",
                 "kb-retriever",
                 "knowledge base",
             ) or server_key in (
-                "memory",
                 "conversation-map",
                 "kb-retriever",
             ):

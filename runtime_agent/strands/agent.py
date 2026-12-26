@@ -215,6 +215,7 @@ async def _run_agent_strands(payload):
         or strands_agent.selected_guardrail_enabled != chat.guardrail_enabled
         or strands_agent.selected_model_name != chat.model_name
         or strands_agent.selected_user_id != chat.user_id
+        or strands_agent.selected_memory_enabled != chat.memory_enabled
         or strands_agent.notion_auth_changed(mcp_servers)
         or strands_agent.agent is None
     )
@@ -227,6 +228,7 @@ async def _run_agent_strands(payload):
         strands_agent.selected_guardrail_enabled = chat.guardrail_enabled
         strands_agent.selected_model_name = chat.model_name
         strands_agent.selected_user_id = chat.user_id
+        strands_agent.selected_memory_enabled = chat.memory_enabled
         strands_agent.remember_notion_auth(mcp_servers)
 
         strands_agent.mcp_manager.stop_agent_clients()

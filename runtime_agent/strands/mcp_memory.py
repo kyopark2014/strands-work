@@ -288,6 +288,7 @@ def recall_memory(
     memory_record_id: Optional[str] = None,
     max_results: Optional[int] = 10,
     next_token: Optional[str] = None,
+    user_id: Optional[str] = None,
 ) -> Dict:
     """
     Recall agent memories including user profile preferences.
@@ -298,11 +299,15 @@ def recall_memory(
     - get: Fetch a specific memory by ID
     """
     try:
-        # Prefer user_id injected when the memory MCP process was spawned
-        user_id = (os.environ.get("AGENTCORE_USER_ID") or "").strip()
-        if not user_id:
-            user_id = "default"
-            logger.info(f"AGENTCORE_USER_ID was empty, using default: {user_id}")
+        # user_id is the authenticated session user (never a model-supplied value).
+        user_id = (user_id or os.environ.get("AGENTCORE_USER_ID") or "").strip()
+        if not user_id or user_id.lower() in {"default", "agent"}:
+            # Fail closed: without an authenticated user there is no namespace to search.
+            logger.warning("recall_memory refused: no authenticated user id")
+            return {
+                "status": "error",
+                "content": [{"text": "Memory is unavailable: no authenticated user."}],
+            }
         memory_id, actor_id, session_id, namespace = agentcore_memory.load_memory_variables(user_id)
         logger.info(f"memory_id: {memory_id}, user_id: {user_id}, actor_id: {actor_id}, session_id: {session_id}, namespace: {namespace}")
 
