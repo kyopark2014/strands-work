@@ -9485,6 +9485,89 @@ def check_application_ready(domain: str, max_attempts: int = 120, wait_seconds: 
 
 
 
+def deploy_app_only(skip_docker_build: bool = False) -> None:
+    """Build the Web UI image and redeploy the ECS service (``--app``).
+
+    Everything else (VPC, ALB, CloudFront, Agent Runtime, schedule, task store)
+    is reused as is; the VPC/ALB/S3 Files helpers are idempotent lookups.
+    """
+    try:
+        with open(_application_config_path(), "r") as f:
+            app_environment = json.load(f)
+    except Exception as e:
+        raise SystemExit(f"--app requires an existing application/config.json: {e}")
+    sharing = (app_environment.get("sharing_url") or "").strip()
+    s3_bucket = (app_environment.get("s3_bucket") or "").strip()
+    if not sharing or not s3_bucket:
+        raise SystemExit(
+            "--app requires application/config.json sharing_url and s3_bucket "
+            "(run a full install first)."
+        )
+
+    logger.info("=" * 60)
+    logger.info("Deploying Web UI only (--app)")
+    logger.info("=" * 60)
+    start_time = time.time()
+
+    ecs_task_role_name = f"role-ecs-task-for-{project_name}-{region}"
+    vpc_info = create_vpc()
+    s3_files_app_data_info = create_s3_files_app_data_storage(
+        vpc_info,
+        s3_bucket,
+        mount_sg_id="",
+        ecs_sg_id=vpc_info.get("ecs_sg_id", ""),
+        ecs_task_role_name=ecs_task_role_name,
+    )
+    origin_header_value = get_or_create_alb_origin_header(rotate=False)
+    alb_info = create_alb(vpc_info)
+
+    ecs_roles = create_ecs_roles()
+    if s3_files_app_data_info:
+        prepare_s3files_for_ecs(vpc_info, s3_files_app_data_info, ecs_task_role_name)
+
+    sync_application_capability_lists()
+    repository_uri = create_ecr_repository()
+    if skip_docker_build:
+        image_uri = resolve_ecr_image_uri(repository_uri)
+        image_build_tag = image_uri.rsplit(":", 1)[-1]
+        logger.warning(f"Skipping Docker build; using existing image: {image_uri}")
+    else:
+        image_uri, image_build_tag = build_and_push_docker_image(repository_uri)
+    app_environment["latest_image_tag"] = image_build_tag
+    app_environment["build_number"] = image_build_tag
+    if write_application_config(app_environment):
+        logger.info(f"✓ Updated {_application_config_path()} with build number: {image_build_tag}")
+    try:
+        with open(_application_config_path(), "r") as f:
+            app_environment = json.load(f)
+    except Exception as e:
+        logger.warning(f"Could not reload merged application config: {e}")
+
+    log_group_name = create_ecs_log_group()
+    ecs_info = deploy_ecs_service(
+        vpc_info,
+        alb_info,
+        ecs_roles,
+        image_uri,
+        app_environment,
+        log_group_name,
+        s3_files_info=s3_files_app_data_info,
+        origin_header_value=origin_header_value,
+    )
+
+    domain = sharing.replace("https://", "").replace("http://", "").rstrip("/")
+    logger.info(f"Checking if application is ready: {domain}")
+    check_application_ready(domain)
+
+    logger.info("=" * 60)
+    logger.info(f"Web UI deployed in {(time.time() - start_time) / 60:.2f} minutes")
+    logger.info(f"  ECS Service: {ecs_info['service_name']}")
+    logger.info(f"  ECR Image: {image_uri}")
+    logger.info(f"  Build Number: {image_build_tag}")
+    logger.info(f"  URL: {sharing}")
+    logger.info("=" * 60)
+
+
 def main():
     """Main function to create all infrastructure."""
     parser = argparse.ArgumentParser(description="AWS Infrastructure Installer")
@@ -9516,7 +9599,17 @@ def main():
         help="Skip local Docker build/push and reuse the latest image tag in ECR.",
     )
     parser.add_argument(
-        "--install-agent-runtime",
+        "--app",
+        action="store_true",
+        help=(
+            "Build and deploy only the Web UI (Docker image -> ECR -> ECS service). "
+            "Reuses existing infrastructure and application/config.json; "
+            "Agent Runtime, CloudFront, schedule and task store are untouched."
+        ),
+    )
+    parser.add_argument(
+        "--runtime",
+        dest="install_agent_runtime",
         metavar="RUNTIME_TYPE",
         nargs="?",
         const="strands",
@@ -9565,13 +9658,17 @@ def main():
         verify_ec2_subnet_deployment()
         return
     
-    # If --install-agent-runtime flag is provided, install Agent Runtime
+    # If --runtime flag is provided, install Agent Runtime
     if args.install_agent_runtime is not None:
         runtime_type = args.install_agent_runtime if args.install_agent_runtime else "strands"
         success = install_agent_runtime(runtime_type)
         sys.exit(0 if success else 1)
     
     ensure_boto3_supports_agentcore_connector()
+
+    if args.app:
+        deploy_app_only(skip_docker_build=args.skip_docker_build)
+        return
 
     logger.info("="*60)
     logger.info("Starting AWS Infrastructure Deployment")
