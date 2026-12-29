@@ -13,6 +13,7 @@ import httpx
 import boto3
 import utils
 import strands_agent
+from trace_session import set_trace_session_id
 import mcp_apps_host
 
 from datetime import datetime, timezone
@@ -138,6 +139,7 @@ async def _run_agent_strands(payload):
     model_name = payload.get("model_name")
     user_id = payload.get("user_id")
     runtime_session_id = payload.get("runtime_session_id")
+    set_trace_session_id(runtime_session_id)
 
     files = payload.get("files") or []
     if not isinstance(files, list):
