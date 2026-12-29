@@ -17,7 +17,7 @@ from urllib.parse import urljoin
 from zoneinfo import ZoneInfo
 
 import requests
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, UnicodeDammit
 from mcp.server.apps import Apps, ResourceCsp
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.context import Context
@@ -881,7 +881,10 @@ def fetch_hourly_forecast(stn_id: str) -> tuple[list[dict[str, Any]], dict[str, 
     }
     resp = requests.get(DIGITAL_FORECAST_URL, params=params, headers=headers, timeout=20)
     resp.raise_for_status()
-    resp.encoding = resp.apparent_encoding or "utf-8"
+    resp.encoding = (
+        UnicodeDammit(resp.content, user_encodings=["utf-8"], is_html=True).original_encoding
+        or "utf-8"
+    )
     return parse_hourly_forecast(resp.text), {
         "label": site["label"],
         "code": site["code"],
@@ -896,7 +899,10 @@ def fetch_short_term_forecast(region: str | None = None) -> dict[str, Any]:
     url = f"{SOURCE_PAGE}?stnId={stn_id}"
     resp = requests.get(url, headers=REQUEST_HEADERS, timeout=20)
     resp.raise_for_status()
-    resp.encoding = resp.apparent_encoding or "utf-8"
+    resp.encoding = (
+        UnicodeDammit(resp.content, user_encodings=["utf-8"], is_html=True).original_encoding
+        or "utf-8"
+    )
     html = resp.text
 
     soup = BeautifulSoup(html, "html.parser")
